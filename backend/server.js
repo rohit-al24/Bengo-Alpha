@@ -1,3 +1,4 @@
+import { notifications } from "./notifications.js";
 import { curriculum } from "./lessons.js";
 import { PNG } from "pngjs";
 import { royale } from "./royale.js";
@@ -7,6 +8,7 @@ import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import cors from "cors";
 import { createHash, randomBytes, randomInt } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { mkdirSync, existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
@@ -161,6 +163,7 @@ export function createApp({
   env = process.env,
   path,
   request,
+  sendPush,
   now = () => Date.now(),
 } = {}) {
   check(
@@ -401,9 +404,10 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       start = days.has(d) ? d : addDays(d, -1);
     while (days.has(addDays(start, -streak))) streak++;
     const content = cards(u),
-      path = lessons.path(u),
+      allSets = lessons.path(u, true),
+      path = allSets.filter((s) => !s.supplement),
       sets = path.filter((s) => !s.bank && !s.locked);
-    const started = path.filter(
+    const started = allSets.filter(
       (s) =>
         s.bank &&
         !s.locked &&
@@ -417,6 +421,8 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         u.id,
       ),
       incoming: incoming(u),
+      unread: alerts.unread(u.id),
+      lastAlert: alerts.latest(u.id)?.id ?? 0,
       user: user(u.id),
       victories: one("SELECT wins,streak FROM victories WHERE uid=?", u.id) || {
         wins: 0,
@@ -694,6 +700,21 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     run("DELETE FROM sessions WHERE token=?", r.token);
     return { ok: true };
   });
+  const alerts = notifications({
+    db,
+    all,
+    one,
+    run,
+    now,
+    day,
+    addDays,
+    env,
+    get,
+    post,
+    vault,
+    send: sendPush,
+  });
+  app.locals.remind = alerts.remind;
   get("me", (u) => state(u));
   post("profile", (u, body) => {
     const b = validated(profile.parse(body));
@@ -738,7 +759,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         .map((x) => [x.id, x.jp]),
     );
     const list = lessons
-      .path(u)
+      .path(u, true)
       .filter((s) => s.ids.some((id) => hits.has(id)));
     return {
       level: selectedLevel,
@@ -790,6 +811,18 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     );
     return { mine: mine ?? null, friends };
   }
+  get("reference/:id", async (u, b, r) => {
+    const item = id.parse(Number(r.params.id));
+    lessons.locate(u, item);
+    const n = one("SELECT book FROM content WHERE id=?", item).book;
+    check(n && n !== 4, "No reference sheet for this lesson.", 404);
+    return {
+      image: await readFile(
+        new URL("./data/reference/" + n + ".webp", import.meta.url),
+        "base64",
+      ),
+    };
+  });
   get("set/:id", (u, b, r) => {
     const result = getSet(u, id.parse(Number(r.params.id)));
     for (const x of result.rows)
@@ -955,7 +988,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         const local = pool.filter((y) => y.lesson === x.lesson);
         return questions(
           [x],
-          x.kind === "grammar" && local.length > 1 ? local : pool,
+          (x.book || x.kind === "grammar") && local.length > 1 ? local : pool,
         )[0];
       });
     const result = run(
@@ -1182,7 +1215,11 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       streak: stats?.streak || 0,
     };
   });
-  get("incoming", (u) => ({ count: incoming(u) }));
+  get("incoming", (u) => ({
+    count: incoming(u),
+    unread: alerts.unread(u.id),
+    latest: alerts.latest(u.id),
+  }));
   get("social", (u) => social(u));
   post("story/post", (u, b) => relay.postWord(u, b));
   post("story/view", (u, b) => relay.open(u, b));
@@ -1204,6 +1241,13 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     if (b.action === "request") {
       check(!pair, "Request unavailable or already sent.");
       run("INSERT INTO friends VALUES(?,?,'pending')", u.id, f.id);
+      alerts.notify(
+        f.id,
+        "friends",
+        "Friend request",
+        u.name + " wants to learn with you.",
+        { actor: u.id },
+      );
     } else if (b.action === "accept") {
       check(
         pair?.sender === f.id && pair.state === "pending",
@@ -1213,6 +1257,18 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         "UPDATE friends SET state='accepted' WHERE sender=? AND receiver=?",
         f.id,
         u.id,
+      );
+      run(
+        "UPDATE alerts SET seen=1 WHERE uid=? AND actor=? AND kind='friends'",
+        u.id,
+        f.id,
+      );
+      alerts.notify(
+        f.id,
+        "friends",
+        "New friend",
+        u.name + " accepted your friend request.",
+        { actor: u.id },
       );
     } else {
       check(
@@ -1225,6 +1281,13 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         "DELETE FROM friends WHERE sender=? AND receiver=?",
         pair.sender,
         pair.receiver,
+      );
+      run(
+        "DELETE FROM alerts WHERE (uid=? AND actor=?) OR (uid=? AND actor=?)",
+        f.id,
+        u.id,
+        u.id,
+        f.id,
       );
       if (b.action === "block")
         run("INSERT INTO friends VALUES(?,?,'blocked')", u.id, f.id);
@@ -1282,13 +1345,42 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     [u.id, ...ids].forEach((x, i) =>
       run("INSERT INTO members VALUES(?,?,?,?)", rid, x, Number(!i), i),
     );
+    const game =
+      type === "match"
+        ? "a vocabulary duel"
+        : type === "royale"
+          ? "Battle Royale"
+          : "Story Theatre";
+    for (const uid of ids)
+      alerts.notify(
+        uid,
+        "games",
+        "Game invitation",
+        u.name + " invited you to " + game + ".",
+        { actor: u.id, room: rid },
+      );
     return room(u, rid);
   });
   get("rooms/:id", (u, b, r) => room(u, Number(r.params.id)));
   post("join", (u, b) => {
     const r = member(u, id.parse(b.id), true);
     check(r.state === "waiting", "Room no longer waiting.");
-    run("UPDATE members SET joined=1 WHERE room=? AND uid=?", r.id, u.id);
+    if (
+      run(
+        "UPDATE members SET joined=1 WHERE room=? AND uid=? AND joined=0",
+        r.id,
+        u.id,
+      ).changes
+    ) {
+      run("UPDATE alerts SET seen=1 WHERE uid=? AND room=?", u.id, r.id);
+      alerts.notify(
+        r.owner,
+        "games",
+        "Invitation accepted",
+        u.name + " joined " + r.scene + ".",
+        { actor: u.id, room: r.id },
+      );
+    }
     return room(u, r.id);
   });
   post("battle-levels", (u, b) => {
@@ -1353,12 +1445,24 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       "The host can start when everyone has joined.",
       409,
     );
+    function notifyStart() {
+      for (const p of group)
+        if (p.uid !== u.id)
+          alerts.notify(
+            p.uid,
+            "games",
+            "Game started",
+            r.scene + " is ready. Join your friends!",
+            { actor: u.id, room: r.id, ttl: 90 },
+          );
+    }
     if (r.type === "royale") {
       check(
         group.length >= 2 && group.length <= 8,
         "Invite at least one friend.",
       );
       battle.start(r, group, b);
+      notifyStart();
       return room(u, r.id);
     }
     const easiest = group
@@ -1421,6 +1525,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         "Room closed.",
         409,
       );
+      notifyStart();
       return room(u, r.id);
     } catch (e) {
       run(
@@ -1552,10 +1657,10 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     return {
       user: u,
       lessons: all(
-        "SELECT * FROM lessons WHERE kind='grammar' ORDER BY level DESC,ordinal",
+        "SELECT * FROM lessons WHERE kind='grammar' AND supplement=0 ORDER BY level DESC,ordinal",
       ),
       content: all(
-        "SELECT * FROM content WHERE kind!='kanji' ORDER BY bank,position,id",
+        "SELECT * FROM content WHERE kind!='kanji' AND lesson IN (SELECT id FROM lessons WHERE supplement=0 OR kind='word') ORDER BY bank,position,id",
       ),
       users: admin ? all("SELECT " + publicFields + " FROM users") : [],
       rooms: admin
@@ -1585,7 +1690,11 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       const c = content.parse(b);
       check(
         c.ta ||
-          (c.id && one("SELECT bank FROM content WHERE id=?", c.id)?.bank),
+          (c.id &&
+            one(
+              "SELECT bank OR book IS NOT NULL AS bank FROM content WHERE id=?",
+              c.id,
+            )?.bank),
         "Enter a Tamil meaning.",
       );
       const values = [
@@ -1754,6 +1863,15 @@ if (
       console.error("Royale timer", e.code || e.name);
     }
   }, 500).unref();
+  const reminders = () => {
+    try {
+      app.locals.remind();
+    } catch (e) {
+      console.error("Reminder check", e.code || e.name);
+    }
+  };
+  reminders();
+  setInterval(reminders, 60000).unref();
   app.listen(port, host, () =>
     console.log("BenGo Studio http://" + host + ":" + port),
   );

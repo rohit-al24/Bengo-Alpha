@@ -41,25 +41,40 @@ The check is a reading match. It cannot certify pronunciation, accent or pitch. 
 
 Register with email, password and matching confirmation. Choose a photo or one of twelve avatars, a username, a display name, a current level, a goal and a support language. Email addresses are unverified. No OTP is sent. New students share the chosen @handle shown in Friends. Existing username-only accounts keep their previous credentials. Studio still accepts its original admin username.
 
-Tap Talk to Yuki on Today or the middle Yuki button for full-screen practice. Yuki starts a turn automatically when AI is connected. This can incur charges. The model receives the last four exchanges, the selected card if any, and small samples of current-level learned items, mistakes and new vocabulary and grammar. The assistant speaks using the device's Japanese voice. Tap the smoke or center dock icon to start listening. Tap again to send, or pause after speaking. A turn lasts at most 16 seconds. Long press the smoke to discard an active recording. When AI is connected, each submitted clip is sent to the server for transcription. Without AI, the voice visualization runs locally and no audio is sent. Live conversations and generated rooms require AI. Review privacy, voice permissions and spending limits before opening registration.
+Tap Talk to Yuki on Today or the middle Yuki button for full-screen practice. Yuki starts a turn automatically when AI is connected. This can incur charges. The model receives the last four exchanges, the selected card if any, and small samples of current-level learned items, mistakes and new vocabulary and grammar. The assistant speaks using the device's Japanese voice. Opening Yuki requests mic permission. The permission check releases its test stream immediately. Tap the smoke or center dock icon to start a voice turn, even while the opening lesson is loading. Tap again to send, or pause after speaking. A turn lasts at most 16 seconds. Long press the smoke to discard an active recording. When AI is connected, each submitted clip is sent to the server for transcription. Without AI, the voice visualization runs locally and no audio is sent. Live conversations and generated rooms require AI. Review privacy, voice permissions and spending limits before opening registration.
 
 ## Course and practice
 
 The first startup migrates existing SQLite installations. Back up the database first. Path has independent bottom-up Vocabulary, Grammar and Kanji tracks per JLPT level. The migration assigns lesson IDs and builds kanji reading lessons from unambiguous Japanese spellings in the existing vocabulary. Selecting endpoints in either order gives one continuous route from the easier to the harder level, for example N5 → N4. The last test of each level opens the first lesson of the next in that subject. Tap Path or a subject again to scroll to the highlighted Learn or Test node. The first lesson in each subject opens immediately. Choose Learn or go straight to Test. Complete all questions to open the next pair of nodes. There is no pass threshold. The first submission pays 10 XP plus 1 per correct answer in one transaction. Card study, individual answers, daily tests, recall, retries and retakes award no XP. Previously earned XP stays intact. Existing unclaimed rewards can still be claimed. Misses return for review the next local day. Intervals go up to 30 days. The default time zone is Asia/Kolkata.
+
+### Minna no Nihongo study route
+
+The first launch applies the minna1 migration once. Back up the SQLite database before updating. A new set of tests starts at lesson 1 for N5 or lesson 26 for N4. Previously recorded learning, rewards and quiz history keep their IDs. The original N5 and N4 vocabulary remains in the extra word bank with independent unlocking. Older generated reading and starter grammar tracks are archived. Existing staff question banks remain separate. N3 through N1 keep their previous sequence.
+
+| Course | Lessons | Vocabulary | Reading cards | Grammar patterns and exercises |
+|---|---|---:|---:|---:|
+| N5 | 1–25 | 1080 | 702 | 81 |
+| N4 | 26–50 | 1186 | 877 | 83 |
+
+These are lesson entries and include repeated terms, counters, names and expressions. Kanji practice uses whole words with their lesson readings. The app uses English in Tamil mode if an exact Tamil match is unavailable. The Japanese cloze exercises adapt the sentence patterns and examples in the supplied English translations. Staff can edit them in Studio. The first scan skips printed pages 46–47. Lesson 7 vocabulary is supplemental and needs checking against the missing pages. The scan has no lesson 4 reference sheet. The other 49 reference sheets open from the study card and are separate from the tested list.
+
+The data and study references are derived from the three privately supplied Minna no Nihongo scans. Keep these materials private unless you have permission to distribute them. The OpenJLPT licensing information below applies to the original library only.
 
 ### Grammar question bank
 
 In Studio → Question bank, admins and editors can choose a grammar lesson, load a UTF-8 JSON array from a file or edit it directly. Use an exact published pattern displayed above the editor, a unique prompt, two to four distinct choices and a one-based answer index.
 
 ```json
-[{"pattern":"をください","prompt":"水＿＿。 (Water, please.)","choices":["をください","でした","の"],"answer":1}]
+[{"pattern":"は…です","prompt":"私（　）学生です。","choices":["は","を","に"],"answer":1}]
 ```
 
-Saving replaces the selected lesson’s pool after validation. Use up to 500 questions per lesson within the request limit. Save an empty array to restore built-in questions. A new test or retake samples up to 10 without replacement. Unfinished tests resume the same questions. Vocabulary and kanji tests cover every card in their lesson.
+Saving replaces the selected lesson’s pool after validation. Use up to 500 questions per lesson within the request limit. An empty array removes the pool and switches to automatic pattern matching. Export a copy before replacing a pool. A new test or retake samples up to 10 without replacement. Unfinished tests resume the same questions. Vocabulary and kanji tests cover every card in their lesson.
 
 ### Startup and contact
 
 The learner checks /health during the splash. A failed probe opens the retry and contact page. Set --dart-define=BENGO_SUPPORT=help@example.org or a public HTTPS contact URL when building Flutter. The default opens the owner's GitHub profile. A web client needs its initial application files served even when the API is unavailable.
+
+### Original vocabulary library
 
 | Level | OpenJLPT IDs | Benkyo Nihango vocabulary | With Tamil |
 |---|---:|---:|---:|
@@ -136,3 +151,13 @@ On upgrade, install the updated backend dependencies with npm ci and restart the
 
 The backend serves the prebuilt React staff portal at / and the Flutter learner app at /learn/. Studio requires a window width of at least 960 CSS pixels. Staff permissions are enforced by the API. After editing backend/studio.jsx, run npm ci and npm run build:studio in backend to rebuild public/studio.js. No extra frontend server is needed. The learner app uses the configured build address and keeps the existing account time zone when preferences change.
 
+
+## Notifications
+
+Open the bell for requests, invitations and recent activity. BenGo enables all four categories for learners. The API disallows preference changes and retains up to 30 days of alerts.
+
+The server checks signed-in students once a minute in their saved time zone. A short practice idea arrives during the 6 PM hour and a reminder during the 9 PM hour if yesterday’s streak is at risk. Completing a lesson test or full retest skips the remaining reminders for that day.
+
+For background Web Push, use HTTPS or localhost, choose Allow browser notifications and allow the site in the browser. On iPhone, use the Home Screen web app. Enabling push is per browser session. Sign-out or session expiry disconnects delivery. Desktop and mobile browser support depends on the browser and OS. Native Flutter builds get the in-app inbox and banners while open.
+
+Run npm ci in backend before restarting. Web Push keys are generated on first startup and the private key is encrypted with APP_SECRET in SQLite. Keep both the database and APP_SECRET. Set PUSH_CONTACT to the operator’s HTTPS page or mailto address. The server needs outbound HTTPS to the push service. Serve alerts.js and alerts-worker.js alongside the Flutter web app. No Firebase account is required for Web Push.

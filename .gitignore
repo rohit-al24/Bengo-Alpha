@@ -8,3 +8,4 @@ backend/store/
 *.apk
 *.local
 
+tmp/pdfs/

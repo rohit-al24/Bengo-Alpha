@@ -96,10 +96,14 @@ function Editor({ item, close, save, busy, error }) {
             {input("jp", "Japanese")}
             {input("kana", "Hiragana reading")}
             {input("en", "English")}
-            {input("ta", "Tamil", !!item.bank)}
+            {input("ta", "Tamil", !!item.bank || !!item.book)}
             {input("example", "Example in Japanese", item.kind !== "grammar")}
             {input("exampleEn", "English example", item.kind !== "grammar")}
-            {input("exampleTa", "Tamil example", item.kind !== "grammar")}
+            {input(
+              "exampleTa",
+              "Tamil example",
+              !!item.book || item.kind !== "grammar",
+            )}
           </>
         )}
         <output id="error">{error}</output>
@@ -319,8 +323,8 @@ function QuestionBank({ api, data }) {
       <p>Patterns · {patterns.join("　")}</p>
       <p className="sub">
         Each test draws up to 10 random questions. Use an exact pattern and 2–4
-        choices. Answer 1 means the first choice. An empty list restores
-        built-in questions.
+        choices. Answer 1 means the first choice. An empty list clears this pool
+        and uses pattern matching.
       </p>
       <details>
         <summary>JSON example</summary>
@@ -328,9 +332,9 @@ function QuestionBank({ api, data }) {
           {JSON.stringify(
             [
               {
-                pattern: "をください",
-                prompt: "水＿＿。 (Water, please.)",
-                choices: ["をください", "でした", "の"],
+                pattern: "は…です",
+                prompt: "私（　）学生です。",
+                choices: ["は", "を", "に"],
                 answer: 1,
               },
             ],

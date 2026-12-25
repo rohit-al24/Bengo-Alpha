@@ -19,8 +19,9 @@ extension Study on Hub {
   Future<void> openTest(int item) async {
     final lesson = List<Obj>.from(
       data['path'],
-    ).firstWhere((x) => x['ids'].contains(item));
-    track = lesson['kind'];
+    ).where((x) => x['ids'].contains(item)).firstOrNull;
+    // Supplementary word-bank sets sit outside the numbered path.
+    track = lesson?['kind'] ?? 'word';
     newlyOpened = null;
     quiz = await api('quiz', {'mode': 'checkpoint', 'item': item});
     go('Quiz');
@@ -305,6 +306,38 @@ extension Study on Hub {
       label("${x['level']}  •  ${x['unit']}   ${card + 1}/${deck.length}"),
       gap(),
       meter((card + 1) / deck.length),
+      if (x['book'] != null && x['book'] != 4)
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            icon: const Icon(Icons.menu_book_outlined, size: 18),
+            label: const Text('Vocabulary reference'),
+            onPressed: () => run(() async {
+              final result = await api("reference/${x['id']}");
+              if (!mounted) return;
+              final bytes = base64Decode(result['image']);
+              await showDialog<void>(
+                context: context,
+                builder: (ctx) => Dialog.fullscreen(
+                  child: Scaffold(
+                    appBar: AppBar(
+                      title: Text("Lesson ${x['book']} · Reference"),
+                      leading: CloseButton(onPressed: () => Navigator.pop(ctx)),
+                    ),
+                    body: SafeArea(
+                      child: InteractiveViewer(
+                        maxScale: 7,
+                        child: Center(
+                          child: Image.memory(bytes, fit: BoxFit.contain),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
       gap(20),
       TweenAnimationBuilder<double>(
         key: ValueKey(x['id']),

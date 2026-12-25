@@ -214,7 +214,7 @@ class _LessonTrailState extends State<LessonTrail> {
                       title: Text(pathName(h.me)),
                       content: const SingleChildScrollView(
                         child: Text(
-                          'Start with Learn or jump straight into Test. Finish a test to open the next lesson and earn XP once. Each subject advances independently.\n\nJLPT levels are estimates. Vocabulary and readings adapted from OpenJLPT, Jonathan Waller, EDRDG and orme under CC BY-SA 4.0.',
+                          'Start with Learn or jump straight into Test. Finish a test to open the next lesson and earn XP once. Each subject advances independently.\n\nN5 and N4 follow Minna no Nihongo, lessons 1–50. Lesson 7 includes supplemental vocabulary. JLPT levels are estimates. Original library vocabulary and readings adapted from OpenJLPT, Jonathan Waller, EDRDG and orme under CC BY-SA 4.0.',
                         ),
                       ),
                       actions: [

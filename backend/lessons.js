@@ -1,3 +1,4 @@
+import { seedMinna } from "./minna.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { check } from "./ai.js";
@@ -5,7 +6,7 @@ import { check } from "./ai.js";
 export function curriculum({ db, all, one, run, atomic, shuffle }) {
   function create(level, kind, title, legacyKey = null) {
     const ordinal = one(
-      "SELECT coalesce(max(ordinal),0)+1 n FROM lessons WHERE level=? AND kind=?",
+      "SELECT coalesce(max(ordinal),0)+1 n FROM lessons WHERE level=? AND kind=? AND ordinal>0",
       level,
       kind,
     ).n;
@@ -91,20 +92,22 @@ export function curriculum({ db, all, one, run, atomic, shuffle }) {
       }
       run("INSERT INTO flags VALUES ('lessons1')");
     });
-  function path(u) {
+  seedMinna({ db, all, one, run, atomic });
+  function path(u, includeLibrary = false) {
     // Keep one sequence per subject across the whole inclusive JLPT range.
     const groups = all(
-      `SELECT s.id lesson,s.ordinal number,s.kind,s.level,s.title,
+      `SELECT s.id lesson,s.supplement,abs(s.ordinal) number,s.kind,s.level,s.title,
       c.bank,coalesce(s.legacyKey,'lesson:'||s.id) key,
       json_group_array(c.id ORDER BY c.position,c.id) ids,
       sum(coalesce(l.studied,0)) learned
       FROM lessons s JOIN content c ON c.lesson=s.id AND c.active
       LEFT JOIN learning l ON l.cid=c.id AND l.uid=?
-      WHERE s.level BETWEEN ? AND ? GROUP BY s.id
-      ORDER BY s.kind DESC,s.level DESC,s.ordinal`,
+      WHERE s.level BETWEEN ? AND ? AND (s.supplement=0 OR ?) GROUP BY s.id
+      ORDER BY s.kind DESC,s.level DESC,s.supplement,abs(s.ordinal)`,
       u.id,
       u.target,
       u.level,
+      Number(includeLibrary),
     );
     const attempts = new Map(
       all(
@@ -116,7 +119,8 @@ export function curriculum({ db, all, one, run, atomic, shuffle }) {
     for (const g of groups) {
       g.ids = JSON.parse(g.ids);
       const q = attempts.get(g.key);
-      g.locked = blocked.has(g.kind) && !q;
+      const track = g.supplement ? "library:" + g.level : g.kind;
+      g.locked = blocked.has(track) && !q;
       g.status = q?.claimed
         ? "claimed"
         : q?.done
@@ -126,12 +130,12 @@ export function curriculum({ db, all, one, run, atomic, shuffle }) {
             : g.learned === g.ids.length
               ? "test"
               : "learn";
-      if (!q?.done) blocked.add(g.kind);
+      if (!q?.done) blocked.add(track);
     }
     return groups;
   }
   function locate(u, id) {
-    const set = path(u).find((s) => s.ids.includes(id));
+    const set = path(u, true).find((s) => s.ids.includes(id));
     check(set, "Lesson unavailable.");
     check(!set.locked, "Complete the previous lesson test first.", 403);
     return set;

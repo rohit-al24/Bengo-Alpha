@@ -53,6 +53,44 @@ class _YukiState extends State<Yuki>
   );
   bool listening = false, speaking = false, pending = false, changing = false;
   int generation = 0;
+  bool? micAllowed;
+  Future<bool>? checkingMic;
+  String? failure;
+  bool opening = false;
+  String get micHelp => kIsWeb
+      ? 'Allow Microphone in site settings, then tap to retry. Use HTTPS or localhost.'
+      : 'Allow Microphone in app settings, then tap to retry.';
+  Future<bool> requestMic() =>
+      checkingMic ??= permission().whenComplete(() => checkingMic = null);
+  Future<bool> permission() async {
+    bool allowed = false;
+    try {
+      allowed = await recorder.hasPermission(request: true);
+    } catch (_) {
+      // Some web engines support getUserMedia but not querying microphone permission.
+      allowed = kIsWeb;
+    }
+    if (mounted) setState(() => micAllowed = allowed);
+    return allowed;
+  }
+
+  Future<void> enterYuki() async {
+    if (!mounted) return;
+    unawaited(requestMic());
+    if (!online) {
+      try {
+        final fresh = await h.api('me').timeout(const Duration(seconds: 6));
+        if (!mounted) return;
+        h.data['ai'] = fresh['ai'];
+      } catch (_) {
+        return;
+      }
+    }
+    if (mounted && online && !listening && !changing && generation == 0) {
+      unawaited(send());
+    }
+  }
+
   Timer? limit, silence;
   Future<Uint8List>? audio;
   Obj? reply;
@@ -68,7 +106,7 @@ class _YukiState extends State<Yuki>
     loadInk();
     h.tts.stop();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && online) send();
+      unawaited(enterYuki());
     });
   }
 
@@ -123,7 +161,13 @@ class _YukiState extends State<Yuki>
   }
 
   Future<void> toggle() async {
-    if (changing || pending) return;
+    if (changing || (pending && !opening)) return;
+    if (pending && opening) {
+      setState(() {
+        pending = false;
+        opening = false;
+      });
+    }
     changing = true;
     final turn = ++generation;
     try {
@@ -144,12 +188,16 @@ class _YukiState extends State<Yuki>
         }
         unawaited(send(base64Encode(wave(bytes))));
       } else {
-        await tts.stop();
-        if (!mounted || generation != turn) return;
-        setState(() => speaking = false);
-        if (!await recorder.hasPermission()) {
-          throw 'Allow microphone access to speak.';
-        }
+        final allowed = await requestMic();
+        if (!mounted || generation != turn || !allowed) return;
+        setState(() {
+          speaking = false;
+          failure = null;
+        });
+        try {
+          await tts.stop();
+        } catch (_) {}
+
         if (!mounted || generation != turn) return;
         final stream = await recorder.startStream(
           const RecordConfig(
@@ -185,8 +233,13 @@ class _YukiState extends State<Yuki>
       }
     } catch (e) {
       if (mounted && turn == generation) {
-        setState(() => listening = false);
-        h.toast(e);
+        setState(() {
+          listening = false;
+          micAllowed = false;
+        });
+        h.toast(
+          'Could not open the microphone. Check your input device and permission.',
+        );
       }
     } finally {
       changing = false;
@@ -195,7 +248,11 @@ class _YukiState extends State<Yuki>
 
   Future<void> send([String? clip]) async {
     final turn = ++generation;
-    setState(() => pending = true);
+    setState(() {
+      pending = true;
+      opening = clip == null;
+      failure = null;
+    });
     try {
       final result = await h.api('tutor', {
         if (widget.focus != 0) 'focus': widget.focus,
@@ -233,7 +290,7 @@ class _YukiState extends State<Yuki>
         }
       }
     } catch (e) {
-      if (mounted && turn == generation) h.toast(e);
+      if (mounted && turn == generation) setState(() => failure = e.toString());
     } finally {
       if (mounted && turn == generation) {
         setState(() {
@@ -243,6 +300,36 @@ class _YukiState extends State<Yuki>
       }
     }
   }
+
+  Widget _voiceHint(IconData icon, String text) => Semantics(
+    liveRegion: true,
+    child: Container(
+      key: ValueKey(text),
+      constraints: const BoxConstraints(maxWidth: 430),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xeaffffff),
+        borderRadius: BorderRadius.circular(22),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: jade, size: 19),
+          gap(8),
+          Flexible(
+            child: Text(
+              text,
+              style: const TextStyle(
+                fontSize: 13,
+                color: ink,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 
   String term(Obj x) {
     final word = (x['term'] ?? '').toString().trim();
@@ -362,7 +449,7 @@ class _YukiState extends State<Yuki>
                                 0,
                                 space - glyphSize.height * scale / 2,
                               ),
-                              bottom: 30,
+                              bottom: 94,
                             ),
                             child: Center(
                               child: SizedBox(
@@ -418,6 +505,48 @@ class _YukiState extends State<Yuki>
                             ),
                           ),
                         ),
+                      Positioned(
+                        left: 18,
+                        right: 18,
+                        bottom: 14,
+                        child: Center(
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 220),
+                            child: micAllowed == false
+                                ? _voiceHint(Icons.mic_off_rounded, micHelp)
+                                : micAllowed == null
+                                ? _voiceHint(
+                                    Icons.mic_none_rounded,
+                                    'Allow microphone access to speak',
+                                  )
+                                : listening
+                                ? _voiceHint(
+                                    Icons.graphic_eq_rounded,
+                                    'Listening · Tap to finish',
+                                  )
+                                : pending
+                                ? _voiceHint(
+                                    Icons.auto_awesome_rounded,
+                                    opening
+                                        ? 'Yuki is preparing · Tap to speak'
+                                        : 'Yuki is thinking…',
+                                  )
+                                : failure != null
+                                ? _voiceHint(
+                                    Icons.info_outline_rounded,
+                                    '$failure Tap to speak again.',
+                                  )
+                                : x == null
+                                ? _voiceHint(
+                                    Icons.mic_rounded,
+                                    online
+                                        ? 'Tap to speak'
+                                        : 'Tap for mic preview · AI is off',
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),

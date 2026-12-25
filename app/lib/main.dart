@@ -12,6 +12,8 @@ import 'package:http/http.dart' as http;
 import 'package:record/record.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'art.dart';
+import 'push_stub.dart' if (dart.library.js_interop) 'push_web.dart';
+part 'notifications.dart';
 part 'trail.dart';
 part 'study.dart';
 part 'rooms.dart';
@@ -247,6 +249,8 @@ class Home extends StatefulWidget {
 class Hub extends State<Home> with WidgetsBindingObserver {
   final handle = TextEditingController(), directory = TextEditingController();
   String inboxBack = 'Friends';
+  Obj notifications = {};
+  int lastBanner = 0;
   int pollTick = 0;
   final email = TextEditingController(),
       confirm = TextEditingController(),
@@ -376,6 +380,13 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       note = e.toString();
     }
     if (mounted) setState(() => ready = true);
+    if (mounted &&
+        !offline &&
+        data.isNotEmpty &&
+        kIsWeb &&
+        Uri.base.queryParameters['inbox'] == '1') {
+      openInbox();
+    }
   }
 
   Future<Obj> api(String path, [Obj? body]) async {
@@ -479,11 +490,9 @@ class Hub extends State<Home> with WidgetsBindingObserver {
           });
         }
       }
-      if (['Today', 'Path', 'Play'].contains(page) && ++pollTick % 6 == 0) {
+      if (++pollTick % 4 == 0) {
         final pending = await api('incoming');
-        if (stamp == revision && data['incoming'] != pending['count']) {
-          update(() => data['incoming'] = pending['count']);
-        }
+        if (stamp == revision && mounted) await receiveNotifications(pending);
       }
       if (page == 'Room' && !['done', 'closed'].contains(room['state'])) {
         final r = await api("rooms/${room['id']}");
@@ -679,6 +688,8 @@ class Hub extends State<Home> with WidgetsBindingObserver {
         signingUp = false;
         room = {};
         social = {};
+        notifications = {};
+        lastBanner = 0;
         handle.clear();
         directory.clear();
         email.clear();

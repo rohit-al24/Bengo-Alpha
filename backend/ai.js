@@ -116,13 +116,26 @@ export function makeAI(config, request = fetch) {
       body = JSON.stringify(body);
     }
     try {
-      const r = await request(endpoints[provider] + path, {
+      const options = {
         method: body ? "POST" : "GET",
         redirect: "error",
         headers,
         body,
-        signal: AbortSignal.timeout(body ? 65000 : 12000),
-      });
+        signal: AbortSignal.timeout(body ? 65000 : 22000),
+      };
+      const connect = () => request(endpoints[provider] + path, options);
+      let r;
+      try {
+        r = await connect();
+      } catch (error) {
+        // Only retry a failed connection before any request reached the provider.
+        if (
+          options.signal.aborted ||
+          !["UND_ERR_CONNECT_TIMEOUT", "EAI_AGAIN"].includes(error.cause?.code)
+        )
+          throw error;
+        r = await connect();
+      }
       check(
         r.ok,
         "AI service error " +
@@ -145,6 +158,10 @@ export function makeAI(config, request = fetch) {
         contents: [{ role: "user", parts }],
         generationConfig: {
           maxOutputTokens: tokens,
+          // Short interactive turns do not need extended reasoning.
+          ...(model === "gemini-3.5-flash" && tokens < 6000
+            ? { thinkingConfig: { thinkingLevel: "minimal" } }
+            : {}),
           ...(system ? { responseMimeType: "application/json" } : {}),
         },
       },

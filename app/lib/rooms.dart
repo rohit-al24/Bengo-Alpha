@@ -23,18 +23,21 @@ extension Rooms on Hub {
       ? social['incoming'] ?? data['incoming'] ?? 0
       : data['incoming'] ?? 0;
   void openInbox() => run(() async {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    if (page == 'Inbox') return;
     final fresh = await api('social');
+    await loadAlerts();
     inboxBack = page;
     social = fresh;
     data['incoming'] = fresh['incoming'];
     go('Inbox');
   });
   Widget requestIcon() => IconButton(
-    tooltip: 'Requests',
+    tooltip: 'Notifications',
     onPressed: busy ? null : openInbox,
     icon: Badge.count(
-      count: pendingCount,
-      isLabelVisible: pendingCount > 0,
+      count: data['unread'] ?? 0,
+      isLabelVisible: (data['unread'] ?? 0) > 0,
       child: const Icon(Icons.notifications_none_rounded, color: jade),
     ),
   );
@@ -377,7 +380,15 @@ extension Rooms on Hub {
         ),
       );
     return [
-      title('Requests'),
+      title('Notifications'),
+      if (kIsWeb && notifications['enabled'] != true)
+        TextButton.icon(
+          onPressed: enablePush,
+          icon: const Icon(Icons.notifications_active_outlined),
+          label: const Text('Allow browser notifications'),
+        ),
+      gap(8),
+      label('Friend requests'),
       gap(),
       if (pending.isEmpty) sub('No pending requests.'),
       for (final f in pending) ...[
@@ -419,6 +430,7 @@ extension Rooms on Hub {
       ],
       gap(12),
 
+      ...recentAlerts(),
       label('Invitations & rooms'),
       gap(),
       if ((social['rooms'] ?? []).isEmpty)

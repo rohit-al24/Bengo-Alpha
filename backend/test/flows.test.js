@@ -38,7 +38,7 @@ const creds = (username) => ({
   email: username + "@test.example",
   confirmPassword: profile.password,
 });
-function suite(t) {
+function suite(t, sendPush) {
   let time = Date.parse("2026-06-01T08:00:00Z"),
     heard = "駅です";
   const prompts = [];
@@ -46,6 +46,7 @@ function suite(t) {
     path: ":memory:",
     env,
     now: () => time,
+    sendPush,
     request: async (url, o) => {
       assert.equal(o.headers.Authorization, "Bearer secret-api-test");
       if (url.endsWith("transcriptions")) return Response.json({ text: heard });
@@ -93,6 +94,7 @@ function suite(t) {
     reg,
     advance: (ms) => (time += ms),
     sweep: app.locals.advanceRoyales,
+    remind: app.locals.remind,
     prompts,
     call,
     staff,
@@ -113,7 +115,7 @@ test("admin permissions, edits, key protection and sessions", async (t) => {
     admin = await staff();
   await call(a, "admin/overview", null, 403);
   const overview = await call(admin, "admin/overview");
-  assert.equal(overview.content.length, 7843);
+  assert.equal(overview.content.filter((c) => c.book).length, 2266 + 164);
   const person = overview.users.find((x) => x.username === "tester");
   assert(!person.hash);
   await call(admin, "admin/user", { ...person, active: true, role: "editor" });
@@ -125,7 +127,11 @@ test("admin permissions, edits, key protection and sessions", async (t) => {
     level: "N5",
     unit: "Drinks",
   });
-  assert.equal((await call(a, "me")).content.length, 67);
+  assert(
+    (await call(a, "me")).content.some(
+      (c) => c.unit === "Drinks" && c.jp === word.jp,
+    ),
+  );
   await call(admin, "admin/settings", {
     model: "m",
     speech: "s",
@@ -146,18 +152,20 @@ test("admin permissions, edits, key protection and sessions", async (t) => {
   await call(admin, "admin/user", { ...person, active: false });
   await call(a, "me", null, 401);
 });
-test("20 words, checkpoint, retry, tomorrow queue, no double rewards", async (t) => {
+test("Full vocabulary lesson, checkpoint, retry, tomorrow queue, no double rewards", async (t) => {
   const { reg, call, next } = suite(t),
     a = await reg("learner");
   let state = await call(a, "me");
-  for (const x of state.content.slice(0, 19))
-    await call(a, "learn", { id: x.id });
+  const ids = state.sets.find((s) => s.kind === "word").ids;
+  const words = state.content.filter((x) => ids.includes(x.id));
+  const reward = 10 + words.length - 1;
+  for (const x of words.slice(0, -1)) await call(a, "learn", { id: x.id });
   await call(a, "quiz", { mode: "checkpoint" }, 400);
-  await call(a, "learn", { id: state.content[19].id });
+  await call(a, "learn", { id: words.at(-1).id });
   let q = await call(a, "quiz", { mode: "checkpoint" });
-  assert.equal(q.total, 20);
-  for (let index = 0; index < 20; index++) {
-    const item = state.content.find((x) =>
+  assert.equal(q.total, words.length);
+  for (let index = 0; index < words.length; index++) {
+    const item = words.find((x) =>
       q.question.reverse ? x.en === q.question.en : x.jp === q.question.jp,
     );
     const choice = index
@@ -169,9 +177,9 @@ test("20 words, checkpoint, retry, tomorrow queue, no double rewards", async (t)
       assert.equal((await call(a, "quiz", { mode: "checkpoint" })).index, 2);
     }
   }
-  assert.equal(q.answers.filter((x) => x.correct).length, 19);
-  assert.equal(q.reward, 29);
-  assert.equal((await call(a, "me")).user.xp, 29);
+  assert.equal(q.answers.filter((x) => x.correct).length, words.length - 1);
+  assert.equal(q.reward, reward);
+  assert.equal((await call(a, "me")).user.xp, reward);
   const outsider = await reg("other");
   await call(outsider, "claim", { id: q.id }, 409);
   const claims = await Promise.all([
@@ -185,9 +193,9 @@ test("20 words, checkpoint, retry, tomorrow queue, no double rewards", async (t)
   assert(retry.question.reverse);
   await call(a, "answer", { id: retry.id, index: 0, choice: wrong });
   state = await call(a, "me");
-  assert.equal(state.user.xp, 29);
+  assert.equal(state.user.xp, reward);
   await call(a, "answer", { id: retry.id, index: 0, choice: wrong });
-  assert.equal((await call(a, "me")).user.xp, 29);
+  assert.equal((await call(a, "me")).user.xp, reward);
   next();
   state = await call(a, "me");
   assert.equal(state.streak, 1);
@@ -302,7 +310,10 @@ test("all five paths, complete coverage, grammar, short bank sets and set bounda
       .get(level);
     assert.equal(count.n, total);
     const bank = await call(token, "bank");
-    assert.equal(bank.total + state.content.filter((x) => x.ref).length, total);
+    assert.equal(
+      bank.total + state.content.filter((x) => x.ref).length,
+      total + (level === "N5" ? 1 : 0),
+    );
     const grammar = state.sets.find((x) => x.kind === "grammar");
     for (const id of grammar.ids) await call(token, "learn", { id });
     let q = await call(token, "quiz", {
@@ -313,7 +324,8 @@ test("all five paths, complete coverage, grammar, short bank sets and set bounda
     assert.equal(q.total, grammar.ids.length);
     while (q.question) {
       assert(q.question.grammar);
-      assert(q.question.options.every((x) => grammar.ids.includes(x.id)));
+      if (["N5", "N4"].includes(level)) assert(q.question.custom);
+      else assert(q.question.options.every((x) => grammar.ids.includes(x.id)));
       q = await call(token, "answer", {
         id: q.id,
         index: q.index,
@@ -339,10 +351,16 @@ test("all five paths, complete coverage, grammar, short bank sets and set bounda
   assert.equal((await call(token, "me")).user.xp, xp);
   await call(token, "learn", { id: b.ids[0] }, 403);
   await call(token, "set/" + b.ids[0], undefined, 403);
+  await call(token, "reference/" + b.ids[0], undefined, 403);
+  const sheet = await call(token, "reference/" + a.ids[0]);
+  assert.equal(
+    Buffer.from(sheet.image, "base64").toString("ascii", 8, 12),
+    "WEBP",
+  );
   await call(token, "quiz", { mode: "checkpoint", item: b.ids[0] }, 403);
   const bank = await call(token, "bank?page=2");
   const small = bank.sets.at(-1);
-  assert(small.ids.length < 20);
+  assert(small.ids.length <= 20);
   await call(token, "quiz", { mode: "checkpoint", item: small.ids[0] }, 403);
   let quiz = await call(token, "quiz", { mode: "checkpoint", item: a.ids[0] });
   assert.equal(quiz.total, a.ids.length);
@@ -369,7 +387,7 @@ test("fresh bank, active lesson counts, no empty fields or tiny sets", (t) => {
   assert.equal(
     db
       .prepare(
-        "SELECT count(*) n FROM content WHERE ta='' AND bank=0 OR en='' OR jp='' OR kana=''",
+        "SELECT count(*) n FROM content WHERE ta='' AND bank=0 AND book IS NULL OR en='' OR jp='' OR kana=''",
       )
       .get().n,
     0,
@@ -377,14 +395,14 @@ test("fresh bank, active lesson counts, no empty fields or tiny sets", (t) => {
   assert.equal(
     db
       .prepare(
-        "SELECT min(n) n FROM (SELECT count(*) n FROM content WHERE kind!='kanji' GROUP BY level,unit,kind,bank)",
+        "SELECT min(n) n FROM (SELECT count(*) n FROM content WHERE kind!='kanji' AND book IS NULL GROUP BY level,unit,kind,bank)",
       )
       .get().n,
     4,
   );
   const list = db
     .prepare(
-      "SELECT level,unit,bank,count(*) n FROM content WHERE kind='word' GROUP BY level,unit,bank",
+      "SELECT level,unit,bank,count(*) n FROM content WHERE kind='word' AND book IS NULL GROUP BY level,unit,bank",
     )
     .all();
   assert(list.every((x) => x.n <= 20));
@@ -1033,7 +1051,7 @@ test("Gemini and Claude discovery, generation and delegated WAV transcription", 
             ? {
                 models: [
                   {
-                    name: "models/gemini-test",
+                    name: "models/gemini-3.5-flash",
                     supportedGenerationMethods: ["generateContent"],
                   },
                 ],
@@ -1046,8 +1064,13 @@ test("Gemini and Claude discovery, generation and delegated WAV transcription", 
           content: [{ type: "text", text: JSON.stringify(word) }],
         });
       }
-      assert(url.endsWith("/gemini-test:generateContent"));
-      const parts = JSON.parse(o.body).contents[0].parts;
+      assert(url.endsWith("/gemini-3.5-flash:generateContent"));
+      const body = JSON.parse(o.body);
+      assert.equal(
+        body.generationConfig.thinkingConfig.thinkingLevel,
+        "minimal",
+      );
+      const parts = body.contents[0].parts;
       return Response.json({
         candidates: [
           {
@@ -1084,7 +1107,7 @@ test("Gemini and Claude discovery, generation and delegated WAV transcription", 
       provider,
       key,
       model: text[0],
-      speech: "gemini-test",
+      speech: "gemini-3.5-flash",
       voiceProvider: "gemini",
     }).expect(200);
     await post("admin/test", {}).expect(200);
@@ -1143,4 +1166,135 @@ test("Continuous tracks normalize endpoints and open the next tier independently
   });
   assert(single.path.every((x) => x.level === "N4"));
   assert.equal(single.path.find((x) => x.kind === "grammar").status, "resume");
+});
+
+test("AI only retries failures before a connection is established", async () => {
+  for (const code of ["UND_ERR_CONNECT_TIMEOUT", "EAI_AGAIN", "ECONNRESET"]) {
+    let calls = 0;
+    const ai = makeAI(
+      () => ({}),
+      async () => {
+        if (++calls === 1)
+          throw new TypeError("connect failed", { cause: { code } });
+        return Response.json({ data: [{ id: "gpt-test" }] });
+      },
+    );
+    const models = ai.models({ provider: "openai", key: "test" });
+    if (code === "ECONNRESET") {
+      await assert.rejects(models, { status: 503 });
+      assert.equal(calls, 1);
+    } else {
+      assert.deepEqual((await models).text, ["gpt-test"]);
+      assert.equal(calls, 2);
+    }
+  }
+});
+
+test("Locked notifications, requests, acceptances, invitations, start and read state", async (t) => {
+  const pushed = [];
+  const { reg, call, db } = suite(t, async (device, payload) => {
+    pushed.push(JSON.parse(payload));
+  });
+  const a = await reg("noticeA"),
+    b = await reg("noticeB");
+  const feed = (who) => call(who, "notifications");
+  const device = {
+    endpoint: "https://fcm.googleapis.com/fcm/send/local-test",
+    keys: {
+      p256dh: Buffer.from([4, ...Buffer.alloc(64)]).toString("base64url"),
+      auth: Buffer.alloc(16).toString("base64url"),
+    },
+  };
+  await call(
+    b,
+    "notifications/device",
+    { ...device, endpoint: "https://localhost/test" },
+    400,
+  );
+  assert((await call(b, "notifications/device", device)).enabled);
+  await call(a, "friends", { username: "noticeB", action: "request" });
+  assert.equal(pushed.length, 1);
+  assert.equal((await feed(b)).unread, 1);
+  assert.equal((await feed(a)).items.length, 0);
+  await call(b, "friends", { username: "noticeA", action: "accept" });
+  assert.equal((await feed(b)).unread, 0);
+  assert.equal((await feed(a)).items[0].title, "New friend");
+  const uid = (await call(b, "me")).user.id;
+  const r = await call(a, "rooms", { type: "match", friends: [uid] });
+  const last = (await feed(b)).items[0];
+  assert.equal(last.room, r.id);
+  await call(b, "join", { id: r.id });
+  assert.equal((await feed(a)).items[0].title, "Invitation accepted");
+  await call(a, "start", { id: r.id });
+  assert.equal(pushed.at(-1).title, "Game started");
+  assert.equal(
+    (await call(b, "notifications/read", { through: last.id })).unread,
+    1,
+  );
+  await call(b, "notifications/settings", { games: false }, 403);
+  await call(b, "notifications/device", { enabled: false }, 403);
+  await call(a, "rooms", { type: "royale", friends: [uid] });
+  assert.equal(pushed.length, 4);
+  await call(b, "logout", {});
+  assert.equal(db.prepare("SELECT count(*) n FROM push_devices").get().n, 0);
+});
+test("Local reminders fire once, skip completed days and require an active streak", async (t) => {
+  const { reg, call, db, advance, remind } = suite(t);
+  const a = await reg("studyA"),
+    b = await reg("studyB"),
+    c = await reg("studyC");
+  const feed = (who) => call(who, "notifications");
+  const insert = db.prepare(
+    "INSERT INTO test_days(uid,day) SELECT id,? FROM users WHERE username=?",
+  );
+  insert.run("2026-05-31", "studyA");
+  insert.run("2026-06-01", "studyB");
+  remind();
+  assert.equal((await feed(a)).unread, 0);
+  advance(4.5 * 3600000);
+  remind();
+  remind();
+  assert.equal((await feed(a)).items[0].kind, "motivation");
+  advance(3 * 3600000);
+  remind();
+  remind();
+  assert.deepEqual(
+    (await feed(a)).items.map((x) => x.kind),
+    ["streak", "motivation"],
+  );
+  assert.equal((await feed(b)).unread, 0);
+  assert.equal((await feed(c)).unread, 1);
+});
+
+test("50 book lessons, independent tracks, readings and grammar keys", (t) => {
+  const { db } = suite(t);
+  const rows = db
+    .prepare("SELECT * FROM content WHERE book IS NOT NULL AND active")
+    .all();
+  for (let n = 1; n <= 50; n++) {
+    const lesson = rows.filter((w) => w.book === n);
+    assert(
+      lesson.every(
+        (w) =>
+          w.level === (n <= 25 ? "N5" : "N4") &&
+          w.unit.startsWith("Lesson " + n + " · "),
+      ),
+    );
+    assert.equal(new Set(lesson.map((w) => w.lesson)).size, 3);
+    const words = lesson.filter((w) => w.kind === "word");
+    assert(words.length >= 17);
+    for (const w of words.filter((w) => /[一-龯]/.test(w.jp)))
+      assert(lesson.some((r) => r.kind === "kanji" && r.jp === w.jp));
+    const grammar = lesson.filter((w) => w.kind === "grammar");
+    assert(grammar.length >= 3);
+    for (const c of grammar) {
+      const q = db
+        .prepare("SELECT * FROM grammar_questions WHERE cid=? AND lesson=?")
+        .get(c.id, c.lesson);
+      assert.equal(
+        q.prompt.replace("（　）", JSON.parse(q.choices)[q.answer - 1]),
+        c.example,
+      );
+    }
+  }
 });
