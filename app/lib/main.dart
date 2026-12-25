@@ -10,7 +10,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:record/record.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'art.dart';
+part 'trail.dart';
 part 'study.dart';
 part 'rooms.dart';
 part 'motion.dart';
@@ -20,6 +22,7 @@ part 'royale.dart';
 part 'players.dart';
 part 'relay.dart';
 part 'custom.dart';
+part 'games.dart';
 
 typedef Obj = Map<String, dynamic>;
 const levels = ['N5', 'N4', 'N3', 'N2', 'N1'];
@@ -37,7 +40,8 @@ String defaultServer() {
 void main() => runApp(const BenGo());
 
 class BenGo extends StatelessWidget {
-  const BenGo({super.key});
+  const BenGo({super.key, this.probe = checkService});
+  final Future<bool> Function() probe;
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: brandName,
@@ -69,7 +73,7 @@ class BenGo extends StatelessWidget {
         behavior: SnackBarBehavior.floating,
       ),
     ),
-    home: const Launch(child: Home()),
+    home: Launch(child: Home(probe: probe)),
   );
 }
 
@@ -234,7 +238,8 @@ Widget pill(String text, {Color color = mint}) => Container(
 );
 
 class Home extends StatefulWidget {
-  const Home({super.key});
+  const Home({super.key, this.probe = checkService});
+  final Future<bool> Function() probe;
   @override
   State<Home> createState() => Hub();
 }
@@ -290,6 +295,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
   List<Obj> get content => List<Obj>.from(data['content'] ?? []);
 
   List<Obj> deck = [];
+  Obj lantern = {};
   Obj selected = {}, bank = {};
   final bankSearch = TextEditingController();
   List<Obj> get friends => List<Obj>.from(social['people'] ?? []);
@@ -334,7 +340,24 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  bool offline = false;
+  String track = "word";
+  int? newlyOpened;
   Future<void> restore() async {
+    if (ready) update(() => ready = false);
+    offline = false;
+    try {
+      if (!await widget.probe().timeout(const Duration(seconds: 6))) {
+        throw const FormatException();
+      }
+    } catch (_) {
+      update(() {
+        offline = true;
+        ready = true;
+      });
+      return;
+    }
+    if (!mounted) return;
     try {
       if ((await store.read(key: 'server') ?? defaultServer()) !=
           defaultServer()) {
@@ -342,7 +365,11 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       }
       token = await store.read(key: 'token') ?? '';
       if (token != '') {
-        await refresh();
+        try {
+          await refresh().timeout(const Duration(seconds: 10));
+        } catch (_) {
+          if (token.isNotEmpty) offline = true;
+        }
       }
     } catch (e) {
       note = e.toString();
@@ -510,6 +537,9 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       parent = page;
     }
     go(p);
+    if (p == 'Play') {
+      run(refresh);
+    }
     if (p == 'Friends') {
       run(() async {
         social = await api('social');
@@ -538,8 +568,8 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       go(parent);
     } else if (page == 'Pairs') {
       go('Play');
-    } else if (page == 'Cards' && selected['bank'] == 1) {
-      bankPage(bank['page'] ?? 0);
+    } else if (page == 'Quiz' && quiz['mode'] == 'checkpoint') {
+      go('Path');
     } else if (page == 'Cards' || page == 'Bank') {
       go('Path');
     } else {
@@ -657,6 +687,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
         chat.clear();
         bankSearch.clear();
         selected = {};
+        lantern = {};
         deck = [];
         bank = {};
         partner = {};
@@ -700,6 +731,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     if (!ready) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
+    if (offline) return ServiceUnavailable(retry: restore);
     if (authNeeded) return Access(this);
     if (!authNeeded && (page == 'Yuki' || page == 'Tutor')) {
       return Yuki(host: this, focus: focus);
@@ -708,14 +740,14 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     final i = tabs.indexOf(page), root = i >= 0 || authNeeded;
     final children = switch (page) {
       'Today' => today(),
-      'Path' => path(),
+      'Path' => <Widget>[],
       'Cards' => cards(),
       'Bank' => bankScreen(),
       'Play' => play(),
       'Pairs' => [
         PairBoard(
-          key: ValueKey(me['level']),
-          pool: vocab,
+          key: ValueKey(lantern['token']),
+          host: this,
           meaning: (x) => meaning(x),
           speak: say,
           retry: (x) => coach(x),
@@ -757,67 +789,80 @@ class Hub extends State<Home> with WidgetsBindingObserver {
                 ),
                 child: Column(
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 7, 16, 7),
-                      child: Row(
-                        children: [
-                          if (!root)
-                            IconButton(
-                              onPressed: busy ? null : back,
-                              icon: const Icon(Icons.arrow_back_rounded),
-                            ),
-                          logo(40),
-                          gap(7),
-                          Expanded(
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: wordmark(21),
+                    ClipRect(
+                      child: BackdropFilter(
+                        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                        child: DecoratedBox(
+                          decoration: const BoxDecoration(
+                            color: Color(0xc7ffffff),
+                            border: Border(
+                              bottom: BorderSide(color: Color(0x32aaa5d9)),
                             ),
                           ),
-                          if (!authNeeded) ...[
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xffffedd9),
-                                borderRadius: BorderRadius.circular(17),
-                              ),
-                              child: Row(
-                                children: [
-                                  const Icon(
-                                    Icons.local_fire_department_rounded,
-                                    color: Color(0xfffa692b),
-                                    size: 19,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(18, 7, 16, 7),
+                            child: Row(
+                              children: [
+                                if (!root)
+                                  IconButton(
+                                    onPressed: busy ? null : back,
+                                    icon: const Icon(Icons.arrow_back_rounded),
                                   ),
-                                  txt("${data['streak']}d", 13),
+                                logo(40),
+                                gap(7),
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: wordmark(21),
+                                  ),
+                                ),
+                                if (!authNeeded) ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xffffedd9),
+                                      borderRadius: BorderRadius.circular(17),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.local_fire_department_rounded,
+                                          color: Color(0xfffa692b),
+                                          size: 19,
+                                        ),
+                                        txt("${data['streak']}d", 13),
+                                      ],
+                                    ),
+                                  ),
+                                  if (root) requestIcon(),
+                                  IconButton(
+                                    onPressed: busy
+                                        ? null
+                                        : () {
+                                            if (page == 'Room') {
+                                              showPlayer(me);
+                                              return;
+                                            }
+                                            resetPhoto();
+                                            avatar = me['avatar'] ?? 0;
+                                            level = me['level'];
+                                            target = me['target'];
+                                            rangeMode = level != target;
+                                            name.text = me['name'];
+                                            lang = me['lang'];
+                                            go('Profile');
+                                          },
+                                    tooltip: 'Profile',
+                                    icon: portrait(me, 38),
+                                  ),
                                 ],
-                              ),
+                              ],
                             ),
-                            if (root) requestIcon(),
-                            IconButton(
-                              onPressed: busy
-                                  ? null
-                                  : () {
-                                      if (page == 'Room') {
-                                        showPlayer(me);
-                                        return;
-                                      }
-                                      resetPhoto();
-                                      avatar = me['avatar'] ?? 0;
-                                      level = me['level'];
-                                      target = me['target'];
-                                      rangeMode = level != target;
-                                      name.text = me['name'];
-                                      lang = me['lang'];
-                                      go('Profile');
-                                    },
-                              tooltip: 'Profile',
-                              icon: portrait(me, 38),
-                            ),
-                          ],
-                        ],
+                          ),
+                        ),
                       ),
                     ),
                     if (page == 'Room' &&
@@ -884,15 +929,20 @@ class Hub extends State<Home> with WidgetsBindingObserver {
                                   offset: Offset(0, 16 * (1 - v)),
                                   child: Opacity(opacity: v, child: child),
                                 ),
-                          child: ListView(
-                            padding: EdgeInsets.fromLTRB(
-                              16,
-                              page == 'Quiz' ? 4 : 12,
-                              16,
-                              22,
-                            ),
-                            children: children,
-                          ),
+                          child: page == 'Path'
+                              ? LessonTrail(
+                                  this,
+                                  key: ValueKey([track, me['level']].join()),
+                                )
+                              : ListView(
+                                  padding: EdgeInsets.fromLTRB(
+                                    16,
+                                    page == 'Quiz' ? 4 : 12,
+                                    16,
+                                    22,
+                                  ),
+                                  children: children,
+                                ),
                         ),
                       ),
                     ),

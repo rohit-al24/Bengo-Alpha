@@ -1,3 +1,4 @@
+import { curriculum } from "./lessons.js";
 import { PNG } from "pngjs";
 import { royale } from "./royale.js";
 import { stories } from "./stories.js";
@@ -89,6 +90,7 @@ function questions(list, pool) {
     for (const y of shuffle(pool)) {
       if (
         y.kind !== item.kind ||
+        (item.kind === "kanji" && options.some((o) => o.kana === y.kana)) ||
         options.some(
           (x) =>
             x.id === y.id ||
@@ -111,6 +113,20 @@ function questions(list, pool) {
 function prompt(q, reverse = false) {
   const { item: x, options } = q,
     grammar = x.kind === "grammar";
+  if (q.custom)
+    return {
+      custom: true,
+      jp: q.custom,
+      grammar: true,
+      example: "",
+      options: q.options,
+    };
+  if (x.kind === "kanji")
+    return {
+      kanji: true,
+      jp: x.jp,
+      options: options.map(({ id, kana }) => ({ id, jp: kana })),
+    };
   if (reverse)
     return {
       en: x.en,
@@ -186,12 +202,40 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       "Administrator",
     );
   }
-  const config = () => {
-    const x = one("SELECT * FROM settings");
+  const providerName = z.enum(["openai", "groq", "gemini", "anthropic"]);
+  if (
+    !one("SELECT 1 FROM pragma_table_info('settings') WHERE name='provider'")
+  ) {
+    db.exec(
+      "BEGIN IMMEDIATE;ALTER TABLE settings ADD COLUMN provider TEXT NOT NULL DEFAULT 'openai'; ALTER TABLE settings ADD COLUMN groqSecret TEXT NOT NULL DEFAULT '';COMMIT;",
+    );
+  }
+  const columns = {
+    openai: "secret",
+    groq: "groqSecret",
+    gemini: "geminiSecret",
+    anthropic: "anthropicSecret",
+  };
+  if (
+    !one(
+      "SELECT 1 FROM pragma_table_info('settings') WHERE name='geminiSecret'",
+    )
+  )
+    db.exec(
+      "BEGIN IMMEDIATE; ALTER TABLE settings ADD COLUMN geminiSecret TEXT DEFAULT '';ALTER TABLE settings ADD COLUMN anthropicSecret TEXT DEFAULT '';ALTER TABLE settings ADD COLUMN voiceProvider TEXT DEFAULT 'openai';COMMIT;",
+    );
+  const config = (override) => {
+    const x = one("SELECT * FROM settings WHERE id=1");
+    const provider = override ?? x.provider;
     return {
       model: x.model,
       speech: x.speech,
-      key: vault.open(x.secret) || env.OPENAI_API_KEY || "",
+      provider,
+      voiceProvider: x.voiceProvider,
+      key:
+        vault.open(x[columns[provider]]) ||
+        env[provider.toUpperCase() + "_API_KEY"] ||
+        "",
     };
   };
   const ai = makeAI(config, request);
@@ -297,51 +341,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       ...(unit === null ? [] : [unit]),
     );
   }
-  function setsFor(u, rows) {
-    const groups = new Map();
-    for (const x of rows) {
-      const k = json([x.level, x.kind, x.unit, x.bank]);
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(x);
-    }
-    const attempts = new Map(
-      all(
-        "SELECT id,setKey,done,claimed FROM quizzes WHERE uid=? AND setKey IS NOT NULL",
-        u.id,
-      ).map((x) => [x.setKey, x]),
-    );
-    const sets = [];
-    for (const [group, items] of groups) {
-      for (let i = 0; i < items.length; i += 20) {
-        const batch = items.slice(i, i + 20),
-          first = batch[0];
-        const ids = batch.map((x) => x.id);
-        const key = sha(json([group, ids]));
-        const q = attempts.get(key);
-        const learned = batch.filter((x) => x.studied).length;
-        const status = q?.claimed
-          ? "claimed"
-          : q?.done
-            ? "claim"
-            : q
-              ? "resume"
-              : learned === batch.length
-                ? "test"
-                : "learn";
-        sets.push({
-          unit: first.unit,
-          title: first.unit + (items.length > 20 ? " · " + (1 + i / 20) : ""),
-          kind: first.kind,
-          bank: first.bank,
-          ids,
-          learned,
-          status,
-          key,
-        });
-      }
-    }
-    return sets;
-  }
+  const lessons = curriculum({ db, all, one, run, atomic, shuffle });
   const dueRows = (u, d) =>
     all(
       "SELECT c.*,l.due,l.stage,l.misses,l.studied FROM learning l JOIN content c ON c.id=l.cid WHERE l.uid=? AND l.due<=? AND c.active ORDER BY l.due ASC,l.misses DESC LIMIT 100",
@@ -349,16 +349,16 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       d,
     );
   function getSet(u, item) {
-    const row = one(
-      "SELECT * FROM content WHERE id=? AND active AND level=?",
-      item,
-      u.level,
-    );
-    check(row, "Set unavailable.");
-    const rows = cards(u, row.bank, row.unit);
-    const set = setsFor(u, rows).find((s) => s.ids.includes(item));
-    check(set, "Set unavailable.");
-    return { set, rows: rows.filter((x) => set.ids.includes(x.id)) };
+    const set = lessons.locate(u, item);
+    return {
+      set,
+      rows: all(
+        fields + "AND c.lesson=? ORDER BY c.position,c.id",
+        u.id,
+        u.level,
+        set.lesson,
+      ),
+    };
   }
   const relay = stories({
     db,
@@ -401,20 +401,21 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       start = days.has(d) ? d : addDays(d, -1);
     while (days.has(addDays(start, -streak))) streak++;
     const content = cards(u),
-      sets = setsFor(u, content);
-    const extra = all(
-      fields +
-        "AND c.bank=1 AND c.unit IN (SELECT DISTINCT w.unit FROM learning l JOIN content w ON w.id=l.cid WHERE l.uid=? AND w.bank=1 AND w.level=?) ORDER BY c.position,c.id",
-      u.id,
-      u.level,
-      u.id,
-      u.level,
-    );
-    const started = setsFor(u, extra).filter(
-      (x) => x.status !== "claimed" && x.learned,
+      path = lessons.path(u),
+      sets = path.filter((s) => !s.bank && !s.locked);
+    const started = path.filter(
+      (s) =>
+        s.bank &&
+        !s.locked &&
+        s.status !== "claimed" &&
+        (s.learned || s.status !== "learn"),
     );
     const due = dueRows(u, d);
     return {
+      pendingBattles: all(
+        "SELECT room,xp,detail,claimed FROM battle_rewards WHERE uid=? AND claimed=0 ORDER BY room DESC",
+        u.id,
+      ),
       incoming: incoming(u),
       user: user(u.id),
       victories: one("SELECT wins,streak FROM victories WHERE uid=?", u.id) || {
@@ -432,6 +433,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         ) || null,
       streak,
       sets,
+      path,
       started,
       due,
       resume: sets.some((x) => x.status === "resume"),
@@ -490,7 +492,6 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     atomic,
     shuffle,
     user,
-    credit,
     revise,
   });
   app.locals.advanceRoyales = battle.sweep;
@@ -551,9 +552,15 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     return {
       id: q.id,
       mode: q.mode,
-      setTitle: q.setKey ? items[0].item.unit : null,
+      setTitle: q.setKey
+        ? (one(
+            "SELECT title FROM lessons WHERE id=?",
+            items[0].item.lesson ?? null,
+          )?.title ?? items[0].item.unit)
+        : null,
       reward:
         q.setKey && q.done ? 10 + answers.filter((a) => a.correct).length : 0,
+      gameXP: q.mode === "arcade" && q.done ? 10 : 0,
       claimed: !!q.claimed,
       total: items.length,
       index: answers.length,
@@ -725,9 +732,9 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         )
         .map((x) => [x.id, x.jp]),
     );
-    const list = setsFor(u, rows).filter((s) =>
-      s.ids.some((id) => hits.has(id)),
-    );
+    const list = lessons
+      .path(u)
+      .filter((s) => s.ids.some((id) => hits.has(id)));
     return {
       total: rows.length,
       count: list.length,
@@ -819,13 +826,14 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       u.level,
     );
     check(c, "Lesson unavailable.");
-    const learned = run(
+    lessons.locate(u, c.id);
+    run(
       "INSERT INTO learning(uid,cid,due,studied) VALUES(?,?,?,1) ON CONFLICT(uid,cid) DO UPDATE SET studied=1 WHERE studied=0",
       u.id,
       c.id,
       addDays(day(u), 1),
     );
-    if (learned.changes) credit(u, 2);
+
     return state(u);
   });
   post("quiz", (u, b) => {
@@ -834,19 +842,18 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         .parse(b.mode),
       d = day(u);
     let batch,
+      prepared,
       setKey = null;
     if (mode === "checkpoint") {
       const selected = b.item
         ? id.parse(b.item)
-        : setsFor(u, cards(u)).find((x) =>
-            ["resume", "test", "claim"].includes(x.status),
-          )?.ids[0];
+        : lessons
+            .path(u)
+            .filter((x) => !x.locked)
+            .find((x) => ["resume", "test", "claim"].includes(x.status))
+            ?.ids[0];
       check(selected, "Complete a whole set first.");
       const { set, rows } = getSet(u, selected);
-      check(
-        set.learned === rows.length,
-        "Finish learning every card in this set first.",
-      );
       setKey = set.key;
       const existing = one(
         "SELECT * FROM quizzes WHERE uid=? AND setKey=?",
@@ -854,6 +861,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         setKey,
       );
       if (existing) return quizView(existing);
+      prepared = lessons.sample(rows);
       batch = shuffle(rows);
     } else {
       const existing = one(
@@ -879,11 +887,17 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
           old.items,
         );
         if (pending) return quizView(pending);
-        batch = shuffle(
-          saved.map((x) =>
-            one("SELECT * FROM content WHERE id=? AND active", x.item.id),
-          ),
-        );
+        if (saved[0]?.item.kind === "grammar") {
+          const id = saved[0].item.id;
+          const { rows } = getSet(u, id);
+          prepared = lessons.sample(rows);
+          batch = shuffle(rows);
+        } else
+          batch = shuffle(
+            saved.map((x) =>
+              one("SELECT * FROM content WHERE id=? AND active", x.item.id),
+            ),
+          );
         check(
           batch.every(Boolean),
           "A teacher has changed this set. Choose another set.",
@@ -897,6 +911,10 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
           u.id,
         );
         check(prev, "Complete the quiz first.");
+        const missed = JSON.parse(prev.answers);
+        const original = JSON.parse(prev.items);
+        if (original[0]?.custom)
+          prepared = shuffle(original.filter((_, i) => !missed[i].correct));
         batch = shuffle(
           JSON.parse(prev.answers)
             .filter((x) => !x.correct)
@@ -918,19 +936,26 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     }
     check(batch.length, "No words due right now.");
     const pools = new Map();
-    const items = batch.map((x) => {
-      const key = json([x.level, x.kind, x.bank ? x.unit : null]);
-      if (!pools.has(key)) {
-        const pool = all(
-          "SELECT * FROM content WHERE active AND level=? AND kind=? AND (bank=0 OR unit=?) ORDER BY position,id",
-          x.level,
-          x.kind,
-          x.unit,
-        );
-        pools.set(key, pool);
-      }
-      return questions([x], pools.get(key))[0];
-    });
+    const items =
+      prepared ??
+      batch.map((x) => {
+        const key = json([x.level, x.kind, x.bank ? x.unit : null]);
+        if (!pools.has(key)) {
+          const pool = all(
+            "SELECT * FROM content WHERE active AND level=? AND kind=? AND (bank=0 OR kind='kanji' OR unit=?) ORDER BY position,id",
+            x.level,
+            x.kind,
+            x.unit,
+          );
+          pools.set(key, pool);
+        }
+        const pool = pools.get(key);
+        const local = pool.filter((y) => y.lesson === x.lesson);
+        return questions(
+          [x],
+          x.kind === "grammar" && local.length > 1 ? local : pool,
+        )[0];
+      });
     const result = run(
       "INSERT INTO quizzes(uid,mode,day,items,setKey) VALUES(?,?,?,?,?)",
       u.id,
@@ -954,6 +979,98 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       throw e;
     }
   }
+
+  post("battle/claim", (u, b) =>
+    atomic(() => {
+      const rid = id.parse(b.id);
+      const reward = one(
+        "SELECT xp FROM battle_rewards WHERE uid=? AND room=?",
+        u.id,
+        rid,
+      );
+      check(reward, "No battle reward available.", 409);
+      const changed = run(
+        "UPDATE battle_rewards SET claimed=1 WHERE uid=? AND room=? AND claimed=0",
+        u.id,
+        rid,
+      ).changes;
+      if (changed) credit(u, reward.xp);
+      return { added: changed ? reward.xp : 0, xp: user(u.id).xp };
+    }),
+  );
+  run(
+    "CREATE TABLE IF NOT EXISTS lantern_games(uid INTEGER PRIMARY KEY,token TEXT,deck TEXT,matched TEXT,tries INTEGER DEFAULT 0)",
+  );
+  post("lantern/start", (u) => {
+    const deck = [],
+      seen = new Set();
+    for (const w of shuffle(words(u))) {
+      if (seen.has(w.jp) || seen.has(w.en) || (w.ta && seen.has(w.ta)))
+        continue;
+      for (const key of [w.jp, w.en, w.ta]) seen.add(key);
+      deck.push({
+        id: w.id,
+        jp: w.jp,
+        kana: w.kana,
+        en: w.en,
+        ta: w.ta,
+        key: randomBytes(10).toString("hex"),
+      });
+      if (deck.length === 5) break;
+    }
+    check(deck.length === 5, "Five distinct words are required.");
+    const token = randomBytes(16).toString("hex");
+    run(
+      "INSERT OR REPLACE INTO lantern_games(uid,token,deck,matched) VALUES(?,?,?,'[]')",
+      u.id,
+      token,
+      json(deck),
+    );
+    return {
+      token,
+      left: deck.map(({ id, jp, kana }) => ({ id, jp, kana })),
+      right: shuffle(deck.map(({ key, en, ta }) => ({ key, en, ta }))),
+    };
+  });
+  post("lantern/pick", (u, b) =>
+    atomic(() => {
+      const game = one(
+        "SELECT * FROM lantern_games WHERE uid=? AND token=?",
+        u.id,
+        short.parse(b.token),
+      );
+      check(game, "Start another round.", 409);
+      const deck = JSON.parse(game.deck),
+        matched = JSON.parse(game.matched);
+      const word = deck.find((x) => x.id === b.id),
+        meaning = deck.find((x) => x.key === b.key);
+      check(word && meaning, "Unknown pair.");
+      const correct = word === meaning,
+        already = matched.includes(word.id);
+      check(
+        correct || (!already && !matched.includes(meaning.id)),
+        "That lantern is already lit.",
+        409,
+      );
+      if (correct && !already) matched.push(word.id);
+      const done = matched.length === deck.length;
+      const added = done && !already ? 5 : 0;
+      if (!already)
+        run(
+          "UPDATE lantern_games SET matched=?,tries=tries+1 WHERE uid=?",
+          json(matched),
+          u.id,
+        );
+      if (added) credit(u, added);
+      return {
+        correct,
+        done,
+        added,
+        xp: user(u.id).xp,
+        tries: game.tries + Number(!already),
+      };
+    }),
+  );
   post("claim", (u, b) =>
     atomic(() => {
       const q = one(
@@ -987,8 +1104,18 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         options.some((x) => x.id === b.choice),
         "Invalid answer.",
       );
-      const correct = item.id === b.choice;
-      answers.push({ item, correct });
+      const current = items[answers.length];
+      const correct = (current.correctId ?? item.id) === b.choice;
+      answers.push({
+        item,
+        correct,
+        ...(current.custom
+          ? {
+              prompt: current.custom,
+              solution: options.find((o) => o.id === current.correctId).jp,
+            }
+          : {}),
+      });
       const done = answers.length === items.length;
       run(
         "UPDATE quizzes SET answers=?,done=? WHERE id=?",
@@ -1001,7 +1128,14 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       if (done) {
         if (q.mode === "checkpoint" || q.mode === "retest")
           run("INSERT OR IGNORE INTO test_days VALUES(?,?)", u.id, day(u));
-        else if (q.mode !== "retry") credit(u, 10);
+        else if (q.mode === "arcade") credit(u, 10);
+        if (
+          q.mode === "checkpoint" &&
+          q.setKey &&
+          run("UPDATE quizzes SET claimed=1 WHERE id=? AND claimed=0", q.id)
+            .changes
+        )
+          credit(u, 10 + answers.filter((a) => a.correct).length);
       }
       return quizView(one("SELECT * FROM quizzes WHERE id=?", q.id));
     }),
@@ -1296,17 +1430,19 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   });
   run("UPDATE rooms SET state='waiting' WHERE state='generating'");
   function advance(r, done) {
-    check(
-      run(
-        "UPDATE rooms SET turn=turn+1,state=? WHERE id=? AND state='playing' AND turn=?",
-        done ? "done" : "playing",
-        r.id,
-        r.turn,
-      ).changes,
-      "Turn already completed.",
-      409,
-    );
-    if (done) for (const p of seats(r.id)) credit(user(p.uid), 15);
+    atomic(() => {
+      check(
+        run(
+          "UPDATE rooms SET turn=turn+1,state=? WHERE id=? AND state='playing' AND turn=?",
+          done ? "done" : "playing",
+          r.id,
+          r.turn,
+        ).changes,
+        "Turn already completed.",
+        409,
+      );
+      if (done) for (const p of seats(r.id)) credit(user(p.uid), 15);
+    });
   }
   post("read", async (u, b) => {
     const r = member(u, id.parse(b.id)),
@@ -1391,18 +1527,30 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       403,
     );
     check(
-      req.user.role === "admin" || ["/overview", "/content"].includes(req.path),
+      req.user.role === "admin" ||
+        ["/overview", "/content", "/grammar"].includes(req.path),
       "Admin only.",
       403,
     );
     next();
   });
+  get("admin/grammar", (_, b, r) =>
+    lessons.bank(id.parse(Number(r.query.lesson))),
+  );
+  post("admin/grammar", (_, b) =>
+    atomic(() => lessons.replace(id.parse(b.lesson), b.questions)),
+  );
   get("admin/overview", (u) => {
     const admin = u.role === "admin",
       c = config();
     return {
       user: u,
-      content: all("SELECT * FROM content ORDER BY bank,position,id"),
+      lessons: all(
+        "SELECT * FROM lessons WHERE kind='grammar' ORDER BY level DESC,ordinal",
+      ),
+      content: all(
+        "SELECT * FROM content WHERE kind!='kanji' ORDER BY bank,position,id",
+      ),
       users: admin ? all("SELECT " + publicFields + " FROM users") : [],
       rooms: admin
         ? all(
@@ -1410,42 +1558,76 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
           )
         : [],
       ai: admin
-        ? { configured: !!c.key, model: c.model, speech: c.speech }
+        ? {
+            configured: !!c.key,
+            provider: c.provider,
+            available: {
+              openai: !!config("openai").key,
+              groq: !!config("groq").key,
+              gemini: !!config("gemini").key,
+              anthropic: !!config("anthropic").key,
+            },
+            model: c.model,
+            speech: c.speech,
+            voiceProvider: c.voiceProvider,
+          }
         : null,
     };
   });
-  post("admin/content", (u, b) => {
-    const c = content.parse(b);
-    check(
-      c.ta || (c.id && one("SELECT bank FROM content WHERE id=?", c.id)?.bank),
-      "Enter a Tamil meaning.",
-    );
-    const values = [
-      c.level,
-      c.unit,
-      c.kind,
-      c.jp,
-      c.kana,
-      c.en,
-      c.ta,
-      c.example,
-      c.exampleEn,
-      c.exampleTa,
-      Number(c.active),
-    ];
-    if (c.id)
-      run(
-        "UPDATE content SET level=?,unit=?,kind=?,jp=?,kana=?,en=?,ta=?,example=?,exampleEn=?,exampleTa=?,active=? WHERE id=?",
-        ...values,
-        c.id,
+  post("admin/content", (u, b) =>
+    atomic(() => {
+      const c = content.parse(b);
+      check(
+        c.ta ||
+          (c.id && one("SELECT bank FROM content WHERE id=?", c.id)?.bank),
+        "Enter a Tamil meaning.",
       );
-    else
-      run(
-        "INSERT INTO content(level,unit,kind,jp,kana,en,ta,example,exampleEn,exampleTa,active) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        ...values,
-      );
-    return { ok: true };
-  });
+      const values = [
+        c.level,
+        c.unit,
+        c.kind,
+        c.jp,
+        c.kana,
+        c.en,
+        c.ta,
+        c.example,
+        c.exampleEn,
+        c.exampleTa,
+        Number(c.active),
+      ];
+      const old = c.id && one("SELECT * FROM content WHERE id=?", c.id);
+      check(!c.id || old?.kind === c.kind, "Invalid card.");
+      let lesson = old?.lesson;
+      if (!old || old.unit !== c.unit || old.level !== c.level) {
+        check(
+          !old || !one("SELECT 1 FROM grammar_questions WHERE cid=?", old.id),
+          "Remove imported questions for this pattern before moving it.",
+        );
+        lesson =
+          one(
+            "SELECT lesson FROM content WHERE level=? AND kind=? AND unit=? AND bank=? GROUP BY lesson HAVING count(*)<20 ORDER BY lesson LIMIT 1",
+            c.level,
+            c.kind,
+            c.unit,
+            old?.bank || 0,
+          )?.lesson ?? lessons.create(c.level, c.kind, c.unit);
+      }
+      if (c.id)
+        run(
+          "UPDATE content SET level=?,unit=?,kind=?,jp=?,kana=?,en=?,ta=?,example=?,exampleEn=?,exampleTa=?,active=?,lesson=? WHERE id=?",
+          ...values,
+          lesson,
+          c.id,
+        );
+      else
+        run(
+          "INSERT INTO content(level,unit,kind,jp,kana,en,ta,example,exampleEn,exampleTa,active,lesson) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+          ...values,
+          lesson,
+        );
+      return { ok: true };
+    }),
+  );
   post("admin/user", (u, b) => {
     const p = validated(
       profile.extend({ id, role, active: z.boolean() }).parse(b),
@@ -1474,18 +1656,52 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     }
     return { ok: true };
   });
+
+  const apiKey = z.string().trim().max(500).optional();
+  post("admin/models", async (u, b) => {
+    const { provider, key } = z
+      .object({ provider: providerName, key: apiKey })
+      .parse(b);
+    const secret = key || config(provider).key;
+    check(secret, "Enter an API key to load models.");
+    return ai.models({ provider, key: secret });
+  });
   post("admin/settings", (u, b) => {
+    const modelId = z.string().trim().min(1).max(120);
     const s = z
       .object({
-        key: z.string().trim().max(500).optional(),
+        provider: providerName.default("openai"),
+        key: apiKey,
         clear: z.boolean().optional(),
-        model: short,
-        speech: short,
+        model: modelId,
+        speech: modelId,
+        voiceProvider: z.enum(["openai", "groq", "gemini"]).optional(),
       })
       .parse(b);
-    run("UPDATE settings SET model=?,speech=?", s.model, s.speech);
-    if (s.key || s.clear)
-      run("UPDATE settings SET secret=?", s.clear ? "" : vault.seal(s.key));
+    const column = columns[s.provider];
+    if (s.clear) {
+      run("UPDATE settings SET " + column + "='' WHERE id=1");
+      return { ok: true };
+    }
+    if (s.provider === "anthropic")
+      check(
+        s.voiceProvider && config(s.voiceProvider).key,
+        "Save a transcription provider key first.",
+      );
+    check(s.key || config(s.provider).key, "Enter an API key.");
+    const encrypted = s.key ? vault.seal(s.key) : null;
+    run(
+      "UPDATE settings SET provider=?,model=?,speech=?,voiceProvider=?," +
+        column +
+        "=COALESCE(?," +
+        column +
+        ") WHERE id=1",
+      s.provider,
+      s.model,
+      s.speech,
+      s.voiceProvider || s.provider,
+      encrypted,
+    );
     return { ok: true };
   });
   post("admin/test", async () => ({

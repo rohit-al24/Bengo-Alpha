@@ -67,10 +67,17 @@ class FujiBackdrop extends StatelessWidget {
                     right: 0,
                     top: 0,
                     height: height,
-                    child: Image.asset(
-                      'assets/fuji.png',
-                      fit: wide ? BoxFit.fill : BoxFit.cover,
-                      excludeFromSemantics: true,
+                    child: ImageFiltered(
+                      imageFilter: ui.ImageFilter.blur(
+                        sigmaX: wide ? 1 : 3,
+                        sigmaY: wide ? 1 : 3,
+                        tileMode: TileMode.clamp,
+                      ),
+                      child: Image.asset(
+                        'assets/fuji.png',
+                        fit: wide ? BoxFit.fill : BoxFit.cover,
+                        excludeFromSemantics: true,
+                      ),
                     ),
                   ),
                   if (wide)
@@ -105,8 +112,8 @@ class FujiBackdrop extends StatelessWidget {
                             end: Alignment.bottomCenter,
                             colors: [
                               Color(0xbeeff8ff),
-                              Color(0x32eff8ff),
-                              Color(0x65eff8ff),
+                              Color(0x9aeff8ff),
+                              Color(0xbceff8ff),
                               Color(0xffeff8ff),
                             ],
                             stops: [0, .32, .54, 1],

@@ -15,11 +15,14 @@ export function royale({
   atomic,
   shuffle,
   user,
-  credit,
+
   revise,
 }) {
   run(
     "CREATE TABLE IF NOT EXISTS victories(uid INTEGER PRIMARY KEY,wins INTEGER DEFAULT 0,streak INTEGER DEFAULT 0)",
+  );
+  run(
+    "CREATE TABLE IF NOT EXISTS battle_rewards(uid INTEGER,room INTEGER,xp INTEGER NOT NULL,detail TEXT NOT NULL,claimed INTEGER DEFAULT 0,PRIMARY KEY(uid,room))",
   );
   run("CREATE INDEX IF NOT EXISTS running_rooms ON rooms(type,state)");
   function allowed(group) {
@@ -173,6 +176,7 @@ export function royale({
       if (lock) p.attempts++;
       if (correct) {
         p.correct++;
+        if (lock.left >= duration(d) / 2) p.fast = (p.fast || 0) + 1;
         p.combo++;
         p.best = Math.max(p.best, p.combo);
         out.points =
@@ -216,7 +220,7 @@ export function royale({
         .map((p) => p.uid);
     }
   }
-  function payout(d) {
+  function payout(d, room) {
     for (const p of d.players) {
       const won = d.winners.includes(p.uid);
       const old =
@@ -228,8 +232,24 @@ export function royale({
         Number(won),
         p.streak,
       );
-      p.xp = p.correct * 2 + (won ? 20 + Math.min(old, 5) * 2 : 0);
-      if (p.xp) credit(user(p.uid), p.xp);
+      const detail = {
+        Finish: p.attempts ? 5 : 0,
+        Answered: p.attempts,
+        Correct: 2 * p.correct,
+        Speed: p.fast || 0,
+        Combo: Math.floor(p.best / 3),
+        Victory: won ? 20 : 0,
+        Series: won ? Math.min(old, 5) * 2 : 0,
+      };
+      p.xp = Object.values(detail).reduce((sum, n) => sum + n, 0);
+      if (p.xp)
+        run(
+          "INSERT INTO battle_rewards(uid,room,xp,detail) VALUES(?,?,?,?)",
+          p.uid,
+          room,
+          p.xp,
+          JSON.stringify(detail),
+        );
     }
   }
   function tick(r) {
@@ -242,7 +262,7 @@ export function royale({
           d.phase = "reveal";
           d.deadline += 4200;
         } else if (d.final) {
-          payout(d);
+          payout(d, r.id);
           r.state = "done";
           d.phase = "done";
         } else {
@@ -339,6 +359,14 @@ export function royale({
       question,
       choice: d.locks[uid]?.choice,
       target: d.locks[uid]?.target,
+      reward:
+        d.phase === "done"
+          ? one(
+              "SELECT room,xp,detail,claimed FROM battle_rewards WHERE uid=? AND room=?",
+              uid,
+              r.id,
+            )
+          : undefined,
       winners: d.phase === "done" ? d.winners : undefined,
       history: d.history.map(({ item, kind, results }) => ({
         item,

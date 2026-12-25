@@ -10,13 +10,18 @@ extension Study on Hub {
     ...List<Obj>.from(data['started'] ?? []),
   ].where((s) => ['test', 'resume', 'claim'].contains(s['status'])).toList();
   String setButton(Obj s) => switch (s['status']) {
-    'test' => 'Take set test',
+    'test' => 'Take lesson test',
     'resume' => 'Resume test',
     'claim' => 'Claim XP',
     'claimed' => 'Review results',
     _ => 'Study cards',
   };
   Future<void> openTest(int item) async {
+    final lesson = List<Obj>.from(
+      data['path'],
+    ).firstWhere((x) => x['ids'].contains(item));
+    track = lesson['kind'];
+    newlyOpened = null;
     quiz = await api('quiz', {'mode': 'checkpoint', 'item': item});
     go('Quiz');
   }
@@ -28,6 +33,7 @@ extension Study on Hub {
     }
     final rows = await api("set/${s['ids'].first}");
     selected = rows['set'];
+    track = selected['kind'];
     deck = List<Obj>.from(rows['rows']);
     kind = selected['kind'];
     card = deck.indexWhere(
@@ -45,6 +51,14 @@ extension Study on Hub {
     go("Bank");
   });
   Widget setTile(Obj s) {
+    if (s['locked'] == true) {
+      return tile(
+        s['title'],
+        'Complete the previous lesson first',
+        Icons.lock_rounded,
+        null,
+      );
+    }
     final state = s['status'];
     final details = "${s['learned']} / ${s['ids'].length} learned";
     return tile(
@@ -171,7 +185,7 @@ extension Study on Hub {
                 checked != null
                     ? (checked['status'] == 'claim'
                           ? 'Reward ready!'
-                          : 'Set test ready')
+                          : 'Lesson test ready')
                     : due.isNotEmpty
                     ? 'Remember these?'
                     : next == null
@@ -183,7 +197,7 @@ extension Study on Hub {
               gap(10),
               sub(
                 checked != null
-                    ? "${checked['ids'].length} ${checked['kind'] == 'grammar' ? 'patterns' : 'words'} studied"
+                    ? "Lesson ${checked['number']} · ${checked['learned']} / ${checked['ids'].length} studied"
                     : '$learned of ${vocab.length} core words explored',
               ),
               gap(),
@@ -217,7 +231,7 @@ extension Study on Hub {
               if (data['protectedToday'] != true && retry != null)
                 TextButton.icon(
                   icon: const Icon(Icons.replay_rounded),
-                  label: const Text("Retake set test"),
+                  label: const Text("Retake lesson test"),
                   onPressed: () => run(() async {
                     quiz = await api('quiz', {
                       'mode': 'retest',
@@ -276,96 +290,6 @@ extension Study on Hub {
     ];
   }
 
-  List<Widget> path() {
-    final lv = me['level'], t = me['target'];
-    final words = sets.where((s) => s['kind'] == 'word');
-    return [
-      title('Your path'),
-      gap(7),
-      sub('Study each set, finish its test and claim your XP.'),
-      gap(15),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final l in levels.sublist(
-            levels.indexOf(lv),
-            levels.indexOf(t) + 1,
-          ))
-            pill(l == lv ? '$l • now' : l, color: l == lv ? butter : mint),
-        ],
-      ),
-      gap(22),
-      label('$lv • Vocabulary'),
-      gap(),
-      for (final s in words) setTile(s),
-      tile(
-        'More vocabulary',
-        'Search the $lv word bank',
-        Icons.library_books,
-        () => bankPage(0, clear: true),
-        color: butter,
-      ),
-      gap(),
-      label('$lv • Grammar'),
-      gap(),
-      for (final s in sets.where((s) => s['kind'] == 'grammar')) ...[
-        setTile(s),
-        Wrap(
-          spacing: 6,
-          runSpacing: 5,
-          children: [
-            for (final x in content.where((x) => s['ids'].contains(x['id'])))
-              ActionChip(
-                label: Text(x['jp']),
-                backgroundColor: x['studied'] == 1 ? mint : Colors.white,
-                onPressed: () => readSet(s, at: x['id'], browse: true),
-              ),
-          ],
-        ),
-        gap(),
-      ],
-      gap(),
-      label('Quick lookup'),
-      gap(),
-      Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          for (final x in vocab)
-            ActionChip(
-              label: Text(x['jp']),
-              backgroundColor: x['studied'] == 1 ? mint : Colors.white,
-              onPressed: () => readSet(
-                words.firstWhere((s) => s['ids'].contains(x['id'])),
-                at: x['id'],
-                browse: true,
-              ),
-            ),
-        ],
-      ),
-      if (lv != t) ...[
-        gap(24),
-        action(
-          "Continue to ${levels[levels.indexOf(lv) + 1]}",
-          Icons.arrow_forward,
-          () => run(() async {
-            await api('profile', {
-              ...me,
-              'level': levels[levels.indexOf(lv) + 1],
-            });
-            await refresh();
-            go('Path');
-          }),
-        ),
-      ],
-      gap(),
-      sub(
-        'Study levels are estimates. Core and bank vocabulary use OpenJLPT, Jonathan Waller, EDRDG and orme data under CC BY-SA 4.0.',
-      ),
-    ];
-  }
-
   List<Widget> cards() {
     if (deck.isEmpty || card >= deck.length) {
       return [title('No lessons published yet')];
@@ -393,7 +317,8 @@ extension Study on Hub {
           Center(child: txt(x['jp'], g ? 32 : 45, ink, FontWeight.w900)),
           gap(),
           if (g) Center(child: txt(x['example'], 21)),
-          if (showReading) Center(child: txt(x['kana'], 18, jade)),
+          if (showReading && (kind != 'kanji' || revealed))
+            Center(child: txt(x['kana'], 18, jade)),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -411,7 +336,7 @@ extension Study on Hub {
               ),
             ],
           ),
-          if (!g) hintStrip(x),
+          if (kind == 'word') hintStrip(x),
           gap(14),
           AnimatedSize(
             duration: const Duration(milliseconds: 260),
@@ -497,43 +422,37 @@ extension Study on Hub {
       ],
     ),
     gap(),
-    battlePromo(),
-    gap(),
-    const Scene(game: true),
-    gap(20),
-    panel([
-      label('Solo • 10 rounds'),
-      gap(),
-      title('Sushi dash'),
-      gap(6),
-      sub('Match words and meanings in both directions to build a combo.'),
-      gap(),
-      action(
-        'Open the sushi bar',
-        Icons.restaurant_rounded,
-        () => startQuiz('arcade'),
-        color: jade,
-      ),
-    ]),
-    gap(20),
-    tile(
-      'Lantern pairs',
-      'Match Japanese to English or Tamil',
-      Icons.grid_view_rounded,
-      () => go('Pairs'),
-      color: const Color(0xffffd8c6),
+    GameBanner(
+      0,
+      'Battle Royale',
+      "${data['victories']?['wins'] ?? 0} wins  ·  Performance XP",
+      () => newRoom('royale'),
     ),
-    tile(
-      'Duel a friend',
-      '5 rounds • 100 points per answer',
-      Icons.sports_esports,
+    for (final r in data['pendingBattles'] ?? []) ...[
+      gap(10),
+      panel([label("Battle #${r['room']}"), gap(8), battleReward(r)]),
+    ],
+    gap(14),
+    GameBanner(
+      1,
+      'Sushi Dash',
+      '10 rounds  ·  +10 XP',
+      () => startQuiz('arcade'),
+    ),
+    gap(14),
+    GameBanner(2, 'Lantern Pairs', '5 pairs  ·  +5 XP', beginPairs),
+    gap(14),
+    GameBanner(
+      3,
+      'Duel a Friend',
+      '5 rounds  ·  +15 XP',
       () => newRoom('match'),
-      color: butter,
     ),
-    tile(
-      'Story theatre',
-      '2–4 actors • AI-written scenes',
-      Icons.theater_comedy,
+    gap(14),
+    GameBanner(
+      4,
+      'Story Theatre',
+      '2–4 actors  ·  +15 XP',
       () => newRoom('story'),
     ),
   ];
@@ -547,7 +466,7 @@ extension Study on Hub {
     final reward = quiz['reward'] ?? 0;
     if (q == null) {
       return [
-        Scene(game: game, height: 130),
+        if (!game) const Scene(game: false, height: 130),
         gap(18),
         title(miss.isEmpty ? 'Perfect round!' : 'Round complete'),
         gap(),
@@ -558,6 +477,7 @@ extension Study on Hub {
           ),
           gap(6),
           txt('$count / ${a.length}', 30),
+          if (game) pill("+${quiz['gameXP']} XP earned", color: butter),
           gap(),
           meter(count / a.length),
           gap(),
@@ -569,7 +489,7 @@ extension Study on Hub {
           if (reward > 0) ...[
             gap(),
             if (quiz['claimed'] == true)
-              pill('Claimed +$reward XP  •  ${me['xp']} total', color: butter)
+              pill('Earned +$reward XP  •  ${me['xp']} total', color: butter)
             else ...[
               sub('10 XP for finishing + $count for correct answers'),
               gap(8),
@@ -593,6 +513,24 @@ extension Study on Hub {
           ],
         ]),
         gap(18),
+        if (quiz['mode'] == 'checkpoint') ...[
+          action(
+            newlyOpened != null ? 'Next lesson unlocked' : 'View learning path',
+            Icons.lock_open_rounded,
+            () => go('Path'),
+          ),
+          gap(),
+          action(
+            'Retake for practice · 0 XP',
+            Icons.replay_rounded,
+            () => run(() async {
+              quiz = await api('quiz', {'mode': 'retest', 'quiz': quiz['id']});
+              go('Quiz');
+            }),
+            color: mint,
+          ),
+          gap(),
+        ],
         if (miss.isNotEmpty) ...[
           action(
             'Retry ${miss.length} missed',
@@ -603,8 +541,8 @@ extension Study on Hub {
           gap(),
           for (final x in miss)
             tile(
-              x['item']['jp'],
-              '${meaning(x['item'])}  •  Ask Yuki',
+              x['prompt'] ?? x['item']['jp'],
+              "${x['solution'] ?? (x['item']['kind'] == 'kanji' ? x['item']['kana'] : meaning(x['item']))}  •  Ask Yuki",
               Icons.lightbulb,
               () => coach(x['item']['id']),
               color: butter,
@@ -631,7 +569,11 @@ extension Study on Hub {
     }
     final reverse = q['reverse'] == true;
     final grammar = q['grammar'] == true;
-    final prompt = grammar
+    final prompt = q['custom'] == true
+        ? 'Choose the correct answer'
+        : q['kanji'] == true
+        ? 'How do you read this?'
+        : grammar
         ? (reverse
               ? 'Which pattern fits this explanation?'
               : 'How is this pattern used?')
@@ -643,7 +585,11 @@ extension Study on Hub {
         size.height < 700 || MediaQuery.textScalerOf(context).scale(15) > 19;
     final options = List<Obj>.from(q['options']);
     final texts = options
-        .map((o) => reverse ? o['jp'].toString() : meaning(o))
+        .map(
+          (o) => reverse || q['custom'] == true || q['kanji'] == true
+              ? o['jp'].toString()
+              : meaning(o),
+        )
         .toList();
     final twoColumns =
         !grammar &&
@@ -661,16 +607,28 @@ extension Study on Hub {
         });
         if (quiz['question'] == null) {
           celebrate('done');
+          final before = List<Obj>.from(data['path'] ?? []);
           await refresh();
+          if (quiz['mode'] == 'checkpoint') {
+            final after = List<Obj>.from(data['path']);
+            newlyOpened = after
+                .where(
+                  (s) =>
+                      s['kind'] == track &&
+                      !s['locked'] &&
+                      before.any(
+                        (old) =>
+                            old['lesson'] == s['lesson'] &&
+                            old['locked'] == true,
+                      ),
+                )
+                .firstOrNull?['lesson'];
+          }
         }
       }),
       game: game,
     );
     return [
-      if (game && !short) ...[
-        Scene(game: true, height: (size.height * .135).clamp(80.0, 122.0)),
-        gap(spacing),
-      ],
       Row(
         children: [
           Expanded(
@@ -710,7 +668,8 @@ extension Study on Hub {
         ),
         if (!reverse && grammar && q['example'] != '')
           Center(child: txt(q['example'], 16, jade)),
-        if (!reverse && !grammar) Center(child: txt(q['kana'], 16, jade)),
+        if (!reverse && !grammar && q['kanji'] != true)
+          Center(child: txt(q['kana'], 16, jade)),
       ], pad: short ? 10 : 16),
       gap(spacing + 4),
       if (twoColumns)
@@ -776,12 +735,12 @@ Widget choice(int index, String text, VoidCallback tap, {bool game = false}) {
 class PairBoard extends StatefulWidget {
   const PairBoard({
     super.key,
-    required this.pool,
+    required this.host,
     required this.meaning,
     required this.speak,
     required this.retry,
   });
-  final List<Obj> pool;
+  final Hub host;
   final String Function(Obj) meaning;
   final ValueChanged<String> speak;
   final ValueChanged<int> retry;
@@ -792,59 +751,77 @@ class PairBoard extends StatefulWidget {
 class _PairState extends State<PairBoard> {
   late List<Obj> left, right;
   final matched = <int>{}, missed = <int>{};
-  int? jp, gloss;
+  int? jp;
+  String? gloss;
+  final lit = <String>{};
   int attempts = 0;
   bool checking = false;
   @override
   void initState() {
     super.initState();
-    deal();
-  }
-
-  void deal() {
-    final pool = widget.pool.toList()..shuffle();
-    left = pool.take(5).toList();
-    right = left.toList()..shuffle();
-    jp = null;
-    gloss = null;
-    attempts = 0;
-    matched.clear();
-    missed.clear();
+    left = List<Obj>.from(widget.host.lantern['left']);
+    right = List<Obj>.from(widget.host.lantern['right']);
   }
 
   Future<void> pick(Obj x, bool isJp) async {
-    if (checking || matched.contains(x['id'])) return;
+    if (checking ||
+        (isJp ? matched.contains(x['id']) : lit.contains(x['key']))) {
+      return;
+    }
     if (isJp) widget.speak(x['kana']);
     setState(() {
       if (isJp) {
         jp = x['id'];
       } else {
-        gloss = x['id'];
+        gloss = x['key'];
       }
       checking = jp != null && gloss != null;
     });
     if (!checking) return;
-    await Future.delayed(const Duration(milliseconds: 400));
-    if (!mounted) return;
-    setState(() {
-      attempts++;
-      if (jp == gloss) {
-        matched.add(jp!);
-      } else {
-        missed.add(jp!);
+    final h = widget.host;
+    try {
+      final response = await h.api('lantern/pick', {
+        'token': h.lantern['token'],
+        'id': jp,
+        'key': gloss,
+      });
+      if (!mounted) return;
+      setState(() {
+        attempts = response['tries'];
+        if (response['correct']) {
+          matched.add(jp!);
+          lit.add(gloss!);
+        } else {
+          missed.add(jp!);
+          h.toast('Try a different match');
+        }
+      });
+      if (response['done']) {
+        h.update(() => h.me['xp'] = response['xp']);
+        if (response['added'] > 0) h.celebrate('xp', value: response['added']);
       }
-      jp = gloss = null;
-      checking = false;
-    });
+    } catch (e) {
+      if (mounted) h.toast(e);
+    } finally {
+      if (mounted) {
+        setState(() {
+          jp = null;
+          gloss = null;
+          checking = false;
+        });
+      }
+    }
   }
 
   Widget piece(Obj item, bool japanese) {
-    final done = matched.contains(item['id']),
-        selected = item['id'] == (japanese ? jp : gloss);
+    final done = japanese
+            ? matched.contains(item['id'])
+            : lit.contains(item['key']),
+        selected = japanese ? item['id'] == jp : item['key'] == gloss;
     final color = done
         ? mint
         : selected
-        ? (checking ? (jp == gloss ? mint : const Color(0xffffb7a4)) : butter)
+        ? (checking ? lilac : butter)
         : Colors.white;
     return Expanded(
       child: AnimatedScale(
@@ -935,11 +912,11 @@ class _PairState extends State<PairBoard> {
         ], color: ink),
         gap(22),
         if (matched.length == left.length) ...[
-          const Scene(game: true, height: 150),
+          pill('+5 XP earned', color: butter),
           gap(),
           title('Festival unlocked!'),
           gap(),
-          action('Play again', Icons.replay, () => setState(deal)),
+          action('Play again', Icons.replay, widget.host.beginPairs),
           for (final x in left.where((x) => missed.contains(x['id'])))
             tile(
               x['jp'],

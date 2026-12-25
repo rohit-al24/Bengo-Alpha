@@ -171,23 +171,23 @@ test("20 words, checkpoint, retry, tomorrow queue, no double rewards", async (t)
   }
   assert.equal(q.answers.filter((x) => x.correct).length, 19);
   assert.equal(q.reward, 29);
-  assert.equal((await call(a, "me")).user.xp, 40);
+  assert.equal((await call(a, "me")).user.xp, 29);
   const outsider = await reg("other");
   await call(outsider, "claim", { id: q.id }, 409);
   const claims = await Promise.all([
     call(a, "claim", { id: q.id }),
     call(a, "claim", { id: q.id }),
   ]);
-  assert.equal(claims[0].added + claims[1].added, 29);
+  assert.equal(claims[0].added + claims[1].added, 0);
   const wrong = q.answers[0].item.id;
   const retry = await call(a, "quiz", { mode: "retry", quiz: q.id });
   assert.equal(retry.total, 1);
   assert(retry.question.reverse);
   await call(a, "answer", { id: retry.id, index: 0, choice: wrong });
   state = await call(a, "me");
-  assert.equal(state.user.xp, 69);
+  assert.equal(state.user.xp, 29);
   await call(a, "answer", { id: retry.id, index: 0, choice: wrong });
-  assert.equal((await call(a, "me")).user.xp, 69);
+  assert.equal((await call(a, "me")).user.xp, 29);
   next();
   state = await call(a, "me");
   assert.equal(state.streak, 1);
@@ -250,6 +250,8 @@ test("AI-only three-person story, private lines, reveal, wrong readings and repl
     );
   }
   await call(c, "read", { id, turn: 8, audio }, 409);
+  for (const who of [a, b, c])
+    assert.equal((await call(who, "me")).user.xp, 15);
   assert.equal((await call(a, "rooms/" + id)).state, "done");
 });
 test("duel locks, chat and blocking", async (t) => {
@@ -277,6 +279,7 @@ test("duel locks, chat and blocking", async (t) => {
     await call(a, "move", { id, turn, choice: bad });
     r = await call(b, "move", { id, turn, choice: bad });
   }
+  for (const who of [a, b]) assert.equal((await call(who, "me")).user.xp, 15);
   assert.equal(r.people[0].score, 500);
   assert.equal(r.people[1].score, 0);
   await call(a, "friends", { username: "ben", action: "block" });
@@ -323,26 +326,43 @@ test("all five paths, complete coverage, grammar, short bank sets and set bounda
       item: grammar.ids[1],
     });
     assert.equal(saved.id, q.id);
-    assert.equal((await call(token, "claim", { id: q.id })).added, q.reward);
+    assert.equal((await call(token, "claim", { id: q.id })).added, 0);
     assert.equal(
       (await call(token, "me")).sets.find((x) => x.kind === "grammar").status,
       "claimed",
     );
   }
   const state = await call(token, "profile", { ...profile, level: "N5" });
-  const [a, b] = state.sets;
-  for (const id of [...a.ids.slice(0, 10), ...b.ids.slice(10)])
-    await call(token, "learn", { id });
-  await call(token, "quiz", { mode: "checkpoint", item: a.ids[0] }, 400);
+  const [a, b] = state.path.filter((x) => x.kind === "word");
+  const xp = state.user.xp;
+  await call(token, "learn", { id: a.ids[0] });
+  assert.equal((await call(token, "me")).user.xp, xp);
+  await call(token, "learn", { id: b.ids[0] }, 403);
+  await call(token, "set/" + b.ids[0], undefined, 403);
+  await call(token, "quiz", { mode: "checkpoint", item: b.ids[0] }, 403);
   const bank = await call(token, "bank?page=2");
   const small = bank.sets.at(-1);
   assert(small.ids.length < 20);
-  for (const id of small.ids) await call(token, "learn", { id });
-  const quiz = await call(token, "quiz", {
+  await call(token, "quiz", { mode: "checkpoint", item: small.ids[0] }, 403);
+  let quiz = await call(token, "quiz", { mode: "checkpoint", item: a.ids[0] });
+  assert.equal(quiz.total, a.ids.length);
+  while (quiz.question)
+    quiz = await call(token, "answer", {
+      id: quiz.id,
+      index: quiz.index,
+      choice: quiz.question.options[0].id,
+    });
+  assert.equal((await call(token, "me")).user.xp, xp + quiz.reward);
+  assert.equal(
+    (await call(token, "quiz", { mode: "checkpoint", item: b.ids[0] })).total,
+    b.ids.length,
+  );
+  const kanji = state.path.find((x) => x.kind === "kanji");
+  const k = await call(token, "quiz", {
     mode: "checkpoint",
-    item: small.ids[0],
+    item: kanji.ids[0],
   });
-  assert.equal(quiz.total, small.ids.length);
+  assert(k.question.kanji && k.question.options.every((o) => o.jp));
 });
 test("fresh bank, active lesson counts, no empty fields or tiny sets", (t) => {
   const { db } = suite(t);
@@ -357,7 +377,7 @@ test("fresh bank, active lesson counts, no empty fields or tiny sets", (t) => {
   assert.equal(
     db
       .prepare(
-        "SELECT min(n) n FROM (SELECT count(*) n FROM content GROUP BY level,unit,kind,bank)",
+        "SELECT min(n) n FROM (SELECT count(*) n FROM content WHERE kind!='kanji' GROUP BY level,unit,kind,bank)",
       )
       .get().n,
     4,
@@ -524,12 +544,19 @@ test("Battle Royale across every level, simultaneous knife hits, shields, tied w
   const end = await read();
   assert.equal(end.state, "done");
   assert.equal(end.winners.length, 2);
-  assert.equal(end.people[0].xp, 44);
+  assert.equal(end.people[0].xp, 77);
+  assert.equal((await call(a, "me")).user.xp, 0);
+  assert.equal((await call(a, "me")).pendingBattles[0].xp, 77);
+  assert.equal((await call(a, "battle/claim", { id })).added, 77);
+  assert.equal((await call(a, "battle/claim", { id })).added, 0);
+  assert.equal((await call(b, "me")).user.xp, 0);
+  assert.equal((await read()).reward.claimed, 1);
+  assert.deepEqual((await call(a, "me")).pendingBattles, []);
   for (let i = 0; i < 3; i++) {
     sweep();
     await read();
   }
-  assert.equal((await call(a, "me")).user.xp, 44);
+  assert.equal((await call(a, "me")).user.xp, 77);
   assert.equal((await call(a, "me")).victories.streak, 1);
 });
 test("Battle Royale missed cards, elimination, offline catch-up and inactive players", async (t) => {
@@ -548,8 +575,8 @@ test("Battle Royale missed cards, elimination, offline catch-up and inactive pla
   const end = await read();
   assert.equal(end.state, "done");
   assert.equal(end.people[1].hp, 0);
-  assert.equal(end.people[0].xp, 22);
-  assert.equal(end.people[1].xp, 0);
+  assert.equal(end.people[0].xp, 29);
+  assert.equal(end.people[1].xp, 6);
   assert.equal(
     db.prepare("SELECT misses FROM learning WHERE cid=?").get(x.item.id).misses,
     1,
@@ -786,4 +813,284 @@ test("Incoming count, username uniqueness and accepted XP ranking", async (t) =>
     result.people.map((p) => p.xp),
     [41, 0],
   );
+});
+
+test("Solo completion rewards require a finished game and survive retries", async (t) => {
+  const { reg, call } = suite(t),
+    a = await reg("player"),
+    b = await reg("another");
+  const board = await call(a, "lantern/start", {}),
+    me = await call(a, "me");
+  let pick;
+  for (const [i, w] of board.left.entries()) {
+    const key = board.right.find(
+      (m) => m.en === me.content.find((x) => x.id === w.id).en,
+    ).key;
+    pick = { token: board.token, id: w.id, key };
+    if (!i) {
+      await call(b, "lantern/pick", pick, 409);
+      const wrong = board.right.find((m) => m.key !== key);
+      assert.equal(
+        (await call(a, "lantern/pick", { ...pick, key: wrong.key })).correct,
+        false,
+      );
+    }
+    const result = await call(a, "lantern/pick", pick);
+    assert.equal(result.added, i === 4 ? 5 : 0);
+  }
+  assert.equal((await call(a, "lantern/pick", pick)).added, 0);
+  let q = await call(a, "quiz", { mode: "arcade" }),
+    move;
+  while (q.question) {
+    move = { id: q.id, index: q.index, choice: q.question.options[0].id };
+    q = await call(a, "answer", move);
+  }
+  assert.equal(q.gameXP, 10);
+  await call(a, "answer", move);
+  const end = await call(a, "me");
+  assert.equal(end.user.xp, 15);
+  assert.equal(end.streak, 0);
+});
+
+test("Battle rewards exclude timeouts and separate speed from accuracy", async (t) => {
+  const { a, b, id, call, advance, read, deck, sweep } = await arena(t);
+  await call(a, "start", { id, from: "N5", to: "N5" });
+  await call(a, "battle/claim", { id }, 409);
+  advance(4000);
+  await read();
+  advance(8000);
+  await call(a, "battle", { id, turn: 0, choice: deck()[0].item.id });
+  advance(500000);
+  sweep();
+  const end = await read();
+  assert.equal(JSON.parse(end.reward.detail).Speed, 0);
+  assert.equal(end.people[0].xp, 28);
+  assert.equal(end.people[1].xp, 0);
+  await call(b, "battle/claim", { id }, 409);
+  assert.equal((await call(a, "battle/claim", { id })).added, 28);
+});
+
+test("Admin discovery filters models and keeps provider credentials separate", async (t) => {
+  const seen = [];
+  const app = createApp({
+    env,
+    path: ":memory:",
+    request: async (url, options) => {
+      seen.push({ url, options });
+      if (url.endsWith("/models")) {
+        if (options.headers.Authorization === "Bearer wrong")
+          return Response.json({ error: "private" }, { status: 401 });
+        return Response.json({
+          data: (url.includes("groq")
+            ? ["llama-3.3-70b-versatile", "whisper-large-v3", "llama-guard-3"]
+            : [
+                "gpt-5.4-mini",
+                "gpt-image-1",
+                "gpt-transcribe",
+                "text-embedding-3-small",
+              ]
+          ).map((id) => ({ id })),
+        });
+      }
+      if (url.endsWith("/audio/transcriptions"))
+        return Response.json({ text: "水" });
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify(word) } }],
+      });
+    },
+  });
+  t.after(() => app.locals.db.close());
+  const api = request(app);
+  const { token } = (
+    await api
+      .post("/api/login")
+      .send({ username: "admin", password: env.ADMIN_PASSWORD })
+  ).body;
+  const post = (path, body) =>
+    api
+      .post("/api/" + path)
+      .set("Authorization", "Bearer " + token)
+      .send(body);
+  const models = (provider, key) => post("admin/models", { provider, key });
+  await models("other", "wrong").expect(400);
+  await models("groq", "sk-test").expect(400);
+  await models("openai", "gsk_test").expect(400);
+  assert.equal(seen.length, 0);
+  await models("groq", "wrong").expect(502);
+  await models("groq").expect(400);
+  const first = await models("openai", "first").expect(200);
+  assert.deepEqual(first.body, {
+    text: ["gpt-5.4-mini"],
+    speech: ["gpt-transcribe"],
+  });
+  await post("admin/settings", {
+    key: "first",
+    model: "gpt-5.4-mini",
+    speech: "gpt-transcribe",
+  }).expect(200);
+  await models("groq").expect(400);
+  const second = await models("groq", "second").expect(200);
+  assert.deepEqual(second.body, {
+    text: ["llama-3.3-70b-versatile"],
+    speech: ["whisper-large-v3"],
+  });
+  await post("admin/settings", {
+    provider: "groq",
+    key: "second",
+    model: second.body.text[0],
+    speech: second.body.speech[0],
+  }).expect(200);
+  await post("admin/test", {}).expect(200);
+  assert.equal(
+    seen.at(-1).url,
+    "https://api.groq.com/openai/v1/chat/completions",
+  );
+  assert.equal(seen.at(-1).options.headers.Authorization, "Bearer second");
+  const bytes = Buffer.alloc(4096);
+  bytes.write("RIFF");
+  bytes.write("WAVE", 8);
+  await post("tutor", { audio: bytes.toString("base64") }).expect(200);
+  assert.equal(
+    seen.at(-2).url,
+    "https://api.groq.com/openai/v1/audio/transcriptions",
+  );
+  await models("openai").expect(200);
+  assert.equal(seen.at(-1).options.headers.Authorization, "Bearer first");
+  await models("groq").expect(200);
+  assert.equal(seen.at(-1).options.headers.Authorization, "Bearer second");
+});
+
+test("Grammar imports are atomic, sampled without replacement, resumable and scored once", async (t) => {
+  const { reg, staff, call } = suite(t),
+    a = await reg("grammarKid"),
+    admin = await staff();
+  const state = await call(a, "me"),
+    [g, next] = state.path.filter((s) => s.kind === "grammar");
+  const pattern = state.content.find((c) => c.id === g.ids[0]).jp;
+  const questions = Array.from({ length: 100 }, (_, i) => ({
+    pattern,
+    prompt: "問題 " + i,
+    choices: ["は", "の", "で"],
+    answer: 2,
+  }));
+  const body = { lesson: g.lesson, questions };
+  await call(a, "admin/grammar", body, 403);
+  await call(admin, "admin/grammar", body);
+  await call(
+    admin,
+    "admin/grammar",
+    { ...body, questions: [questions[0], questions[0]] },
+    400,
+  );
+  assert.equal(
+    (await call(admin, "admin/grammar?lesson=" + g.lesson)).length,
+    100,
+  );
+  const start = { mode: "checkpoint", item: g.ids[0] };
+  let q = await call(a, "quiz", start);
+  assert.equal(q.total, 10);
+  assert.deepEqual((await call(a, "quiz", start)).question, q.question);
+  const seen = new Set();
+  while (q.question) {
+    seen.add(q.question.jp);
+    assert.equal(q.question.correctId, undefined);
+    q = await call(a, "answer", {
+      id: q.id,
+      index: q.index,
+      choice: q.question.options.find((x) => x.jp === "の").id,
+    });
+  }
+  assert.equal(seen.size, 10);
+  assert.equal(q.reward, 20);
+  assert.equal((await call(a, "me")).user.xp, 20);
+  await call(a, "answer", { id: q.id, index: 9, choice: 2 });
+  assert.equal((await call(a, "me")).user.xp, 20);
+  assert(
+    (await call(a, "quiz", { mode: "checkpoint", item: next.ids[0] })).question,
+  );
+  let again = await call(a, "quiz", { mode: "retest", quiz: q.id });
+  while (again.question)
+    again = await call(a, "answer", {
+      id: again.id,
+      index: again.index,
+      choice: 1,
+    });
+  assert.equal((await call(a, "me")).user.xp, 20);
+});
+test("Gemini and Claude discovery, generation and delegated WAV transcription", async (t) => {
+  const app = createApp({
+    env,
+    path: ":memory:",
+    request: async (url, o) => {
+      const google = url.includes("googleapis");
+      assert.equal(
+        o.headers[google ? "x-goog-api-key" : "x-api-key"],
+        google ? "AIza-example" : "sk-ant-example",
+      );
+      if (url.endsWith("/models"))
+        return Response.json(
+          google
+            ? {
+                models: [
+                  {
+                    name: "models/gemini-test",
+                    supportedGenerationMethods: ["generateContent"],
+                  },
+                ],
+              }
+            : { data: [{ id: "claude-test" }] },
+        );
+      if (!google) {
+        assert(url.endsWith("/messages"));
+        return Response.json({
+          content: [{ type: "text", text: JSON.stringify(word) }],
+        });
+      }
+      assert(url.endsWith("/gemini-test:generateContent"));
+      const parts = JSON.parse(o.body).contents[0].parts;
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: parts[1]?.inlineData ? "水" : JSON.stringify(word) },
+              ],
+            },
+          },
+        ],
+      });
+    },
+  });
+  t.after(() => app.locals.db.close());
+  const api = request(app),
+    { token } = (
+      await api
+        .post("/api/login")
+        .send({ username: "admin", password: env.ADMIN_PASSWORD })
+    ).body;
+  const post = (path, b) =>
+    api
+      .post("/api/" + path)
+      .set("Authorization", "Bearer " + token)
+      .send(b);
+  for (const [provider, key] of [
+    ["gemini", "AIza-example"],
+    ["anthropic", "sk-ant-example"],
+  ]) {
+    const { text } = (await post("admin/models", { provider, key }).expect(200))
+      .body;
+    assert.equal(text.length, 1);
+    await post("admin/settings", {
+      provider,
+      key,
+      model: text[0],
+      speech: "gemini-test",
+      voiceProvider: "gemini",
+    }).expect(200);
+    await post("admin/test", {}).expect(200);
+    const bytes = Buffer.alloc(5000);
+    bytes.write("RIFF");
+    bytes.write("WAVE", 8);
+    await post("tutor", { audio: bytes.toString("base64") }).expect(200);
+  }
 });

@@ -364,15 +364,6 @@ Widget waveBanner({
                     ],
                   ),
                 ),
-                Motion(
-                  (t) => Transform.translate(
-                    offset: Offset(0, 5 * math.sin(t * 2)),
-                    child: Transform.rotate(
-                      angle: .08 * math.sin(t),
-                      child: face(0, auth ? 108 : 96),
-                    ),
-                  ),
-                ),
               ],
             ),
           ),
@@ -381,119 +372,130 @@ Widget waveBanner({
     ),
   ),
 );
-Widget dock(List<String> tabs, int selected, ValueChanged<int>? tap) =>
-    SafeArea(
-      top: false,
-      child: Center(
-        heightFactor: 1,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 555),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(30),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x32334470),
-                blurRadius: 24,
-                offset: Offset(0, 5),
-              ),
-            ],
+Widget dock(
+  List<String> tabs,
+  int selected,
+  ValueChanged<int>? tap, {
+  bool recording = false,
+}) => SafeArea(
+  top: false,
+  child: Center(
+    heightFactor: 1,
+    child: Container(
+      constraints: const BoxConstraints(maxWidth: 555),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(30),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x32334470),
+            blurRadius: 24,
+            offset: Offset(0, 5),
           ),
-          margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(30),
-            child: BackdropFilter(
-              filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [Color(0xcfffffff), Color(0xa8f5faff)],
-                  ),
-                  borderRadius: BorderRadius.circular(30),
-                  border: Border.all(color: const Color(0xe6ffffff)),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    children: [
-                      for (int j = 0; j < tabs.length; j++)
-                        Expanded(
-                          child: Semantics(
-                            selected: selected == j,
-                            button: true,
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: tap == null ? null : () => tap(j),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  AnimatedContainer(
-                                    duration: const Duration(milliseconds: 250),
-                                    curve: Curves.easeOutCubic,
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 5,
-                                      horizontal: 9,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: j == selected
-                                          ? lilac
-                                          : Colors.transparent,
-                                      borderRadius: BorderRadius.circular(22),
-                                    ),
-                                    child: j == 2
-                                        ? Container(
-                                            width: 34,
-                                            height: 26,
-                                            decoration: BoxDecoration(
-                                              gradient: glow,
-                                              borderRadius:
-                                                  BorderRadius.circular(18),
-                                              boxShadow: depth,
-                                            ),
-                                            child: const Icon(
-                                              Icons.graphic_eq_rounded,
-                                              color: Colors.white,
-                                              size: 21,
-                                            ),
-                                          )
-                                        : Icon(
-                                            [
-                                              Icons.home_rounded,
-                                              Icons.route_rounded,
-                                              Icons.graphic_eq_rounded,
-                                              Icons.sports_esports_rounded,
-                                              Icons.groups_rounded,
-                                            ][j],
-                                            color: selected == j ? jade : muted,
-                                            size: 26,
+        ],
+      ),
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(30),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xcfffffff), Color(0xa8f5faff)],
+              ),
+              borderRadius: BorderRadius.circular(30),
+              border: Border.all(color: const Color(0xe6ffffff)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+              child: Row(
+                children: [
+                  for (int j = 0; j < tabs.length; j++)
+                    Expanded(
+                      child: Semantics(
+                        selected: selected == j,
+                        button: true,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: tap == null ? null : () => tap(j),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 250),
+                                curve: Curves.easeOutCubic,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 5,
+                                  horizontal: 9,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: j == selected
+                                      ? lilac
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(22),
+                                ),
+                                child: j == 2
+                                    ? Container(
+                                        width: 34,
+                                        height: 26,
+                                        decoration: BoxDecoration(
+                                          gradient: recording
+                                              ? const LinearGradient(
+                                                  colors: [
+                                                    Color(0xffff7959),
+                                                    Color(0xffc92b62),
+                                                  ],
+                                                )
+                                              : glow,
+                                          borderRadius: BorderRadius.circular(
+                                            18,
                                           ),
-                                  ),
-                                  FittedBox(
-                                    child: txt(
-                                      tabs[j],
-                                      11,
-                                      j == selected || j == 2 ? jade : muted,
-                                      FontWeight.w800,
-                                    ),
-                                  ),
-                                ],
+                                          boxShadow: depth,
+                                        ),
+                                        child: Icon(
+                                          recording
+                                              ? Icons.stop_rounded
+                                              : Icons.graphic_eq_rounded,
+                                          color: Colors.white,
+                                          size: 21,
+                                        ),
+                                      )
+                                    : Icon(
+                                        [
+                                          Icons.home_rounded,
+                                          Icons.route_rounded,
+                                          Icons.graphic_eq_rounded,
+                                          Icons.sports_esports_rounded,
+                                          Icons.groups_rounded,
+                                        ][j],
+                                        color: selected == j ? jade : muted,
+                                        size: 26,
+                                      ),
                               ),
-                            ),
+                              FittedBox(
+                                child: txt(
+                                  tabs[j],
+                                  11,
+                                  j == selected || j == 2 ? jade : muted,
+                                  FontWeight.w800,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                    ],
-                  ),
-                ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
         ),
       ),
-    );
+    ),
+  ),
+);
 
 class Sparks extends CustomPainter {
   final double v;

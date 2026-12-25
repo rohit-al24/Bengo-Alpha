@@ -11,6 +11,7 @@ dependencies:
   flutter_secure_storage: ^10.0.0
   record: ^6.2.0
   flutter_tts: ^4.2.3
+  url_launcher: 6.3.2
   image_picker: ^1.2.4
 dev_dependencies:
   flutter_test:
@@ -18,11 +19,14 @@ dev_dependencies:
   flutter_lints: ^6.0.0
 flutter:
   uses-material-design: true
+  shaders:
+    - assets/ink.frag
   assets:
     - assets/mark.png
     - assets/characters.png
     - assets/animals.png
     - assets/fuji.png
+    - assets/games.png
     - fonts/Roboto-LICENSE.txt
     - fonts/notosansjp-LICENSE.txt
     - fonts/notosanstamil-LICENSE.txt

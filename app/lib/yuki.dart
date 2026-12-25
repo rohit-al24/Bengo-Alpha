@@ -8,437 +8,540 @@ class Yuki extends StatefulWidget {
   State<Yuki> createState() => _YukiState();
 }
 
-class _YukiState extends State<Yuki> {
+// Measure three frequency bands of the actual 16 kHz mono PCM stream.
+// Two one-pole low-pass filters split the voice at about 300 and 1800 Hz.
+class VoiceEnergy {
+  double bass = 0, mid = 0, air = 0, _low = 0, _wide = 0;
+  double get power => math.min(1.0, bass + mid + air);
+  double read(Uint8List bytes) {
+    final samples = ByteData.sublistView(bytes);
+    double a = 0, b = 0, c = 0;
+    final n = bytes.length ~/ 2;
+    if (n == 0) return 0;
+    for (int i = 0; i < n; i++) {
+      final v = samples.getInt16(2 * i, Endian.little) / 32768;
+      _low += .111 * (v - _low);
+      _wide += .507 * (v - _wide);
+      a += _low * _low;
+      b += (_wide - _low) * (_wide - _low);
+      c += (v - _wide) * (v - _wide);
+    }
+    double band(double e, double previous) =>
+        previous * .32 + .68 * math.min(1.0, math.sqrt(e / n) * 10);
+    bass = band(a, bass);
+    mid = band(b, mid);
+    air = band(c, air);
+    return math.sqrt((a + b + c) / n);
+  }
+}
+
+class _YukiState extends State<Yuki>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   Hub get h => widget.host;
-  bool pending = false, speaking = false, listening = false;
-  final ask = TextEditingController();
-  final log = <Obj>[];
-  final scroll = ScrollController();
-  final tts = FlutterTts();
-  String error = '';
-  int playId = 0;
   bool get online => h.data['ai'] == true;
+  final recorder = AudioRecorder();
+  final tts = FlutterTts();
+  final log = <Obj>[];
+  final energy = VoiceEnergy();
+  late final clock = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 60),
+  );
+  late final morph = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1450),
+  );
+  bool listening = false, speaking = false, pending = false, changing = false;
+  int generation = 0;
+  Timer? limit, silence;
+  Future<Uint8List>? audio;
+  Obj? reply;
+  ui.FragmentShader? inkShader;
+  Size glyphSize = Size.zero;
   String get greeting => widget.focus != 0
       ? 'Give me a memory trick for this and ask me to use it.'
       : 'Start a short speaking lesson. Review something I missed or introduce one new word.';
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    loadInk();
     h.tts.stop();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (online) {
-        send(text: greeting, automatic: true);
-      } else {
-        local();
-      }
+      if (mounted && online) send();
     });
+  }
+
+  Future<void> loadInk() async {
+    try {
+      final program = await ui.FragmentProgram.fromAsset('assets/ink.frag');
+      if (mounted) setState(() => inkShader = program.fragmentShader());
+    } catch (e) {
+      debugPrint('Using soft ink fallback: $e');
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      clock.stop();
+    } else if (!clock.isAnimating) {
+      clock.repeat();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      generation++;
+      limit?.cancel();
+      silence?.cancel();
+      if (listening) recorder.cancel();
+      tts.stop();
+      setState(() {
+        listening = false;
+        speaking = false;
+        pending = false;
+      });
+    }
   }
 
   @override
   void dispose() {
-    playId++;
+    WidgetsBinding.instance.removeObserver(this);
+    generation++;
+    limit?.cancel();
+    silence?.cancel();
+    recorder.dispose();
     tts.stop();
-    ask.dispose();
-    scroll.dispose();
+    inkShader?.dispose();
+    clock.dispose();
+    morph.dispose();
     super.dispose();
   }
 
-  Future<void> play(String kana) async {
-    final stamp = ++playId;
-    setState(() => speaking = true);
+  Future<void> toggle() async {
+    if (changing || pending) return;
+    changing = true;
+    final turn = ++generation;
     try {
-      await tts.stop();
-      await tts.setLanguage('ja-JP');
-      await tts.setSpeechRate(.43);
-      await tts.awaitSpeakCompletion(true);
-      if (!mounted || playId != stamp) return;
-      final status = await tts.speak(kana).timeout(const Duration(seconds: 40));
-      if (status == 0) throw 'No Japanese voice';
-    } catch (_) {
-      if (mounted && stamp == playId) {
-        h.toast('Check your device’s Japanese voice, then tap Listen.');
+      if (listening) {
+        limit?.cancel();
+        silence?.cancel();
+        setState(() => listening = false);
+        await recorder.stop();
+        final bytes = await audio!.timeout(const Duration(seconds: 3));
+        if (!mounted || turn != generation) return;
+        if (!online) {
+          h.toast('Voice preview only. Connect AI in Studio to talk.');
+          return;
+        }
+        if (bytes.length < 3200) {
+          h.toast('Speak a little longer.');
+          return;
+        }
+        unawaited(send(base64Encode(wave(bytes))));
+      } else {
+        await tts.stop();
+        if (!mounted || generation != turn) return;
+        setState(() => speaking = false);
+        if (!await recorder.hasPermission()) {
+          throw 'Allow microphone access to speak.';
+        }
+        if (!mounted || generation != turn) return;
+        final stream = await recorder.startStream(
+          const RecordConfig(
+            encoder: AudioEncoder.pcm16bits,
+            sampleRate: 16000,
+            numChannels: 1,
+          ),
+        );
+        if (!mounted || generation != turn) {
+          if (mounted) await recorder.cancel();
+          return;
+        }
+        setState(() {
+          listening = true;
+          reply = null;
+
+          morph.reset();
+        });
+        audio = stream
+            .fold<BytesBuilder>(BytesBuilder(), (builder, chunk) {
+              if (!mounted || !listening || generation != turn) return builder;
+              final volume = energy.read(chunk);
+              if (online) builder.add(chunk);
+              if (volume > .014) {
+                silence?.cancel();
+                silence = Timer(const Duration(milliseconds: 1350), toggle);
+              }
+              if (!clock.isAnimating) setState(() {});
+              return builder;
+            })
+            .then((b) => b.takeBytes());
+        limit = Timer(const Duration(seconds: 16), toggle);
+      }
+    } catch (e) {
+      if (mounted && turn == generation) {
+        setState(() => listening = false);
+        h.toast(e);
       }
     } finally {
-      if (mounted && stamp == playId) setState(() => speaking = false);
+      changing = false;
     }
   }
 
-  void quiet() {
-    playId++;
-    tts.stop();
-    if (mounted) setState(() => speaking = false);
-  }
-
-  void local() {
-    final choices = <Obj>[
-      ...h.content,
-      ...h.deck,
-      ...List<Obj>.from(h.data['due'] ?? []),
-      for (final row in h.quiz['answers'] ?? []) row['item'],
-    ];
-    choices.sort((a, b) => (b['misses'] ?? 0).compareTo(a['misses'] ?? 0));
-    final x =
-        choices
-            .where((x) => log.isEmpty && x['id'] == widget.focus)
-            .firstOrNull ??
-        choices
-            .where((x) => !log.any((r) => r['reply']['id'] == x['id']))
-            .firstOrNull;
-    if (x == null) {
-      setState(() => error = 'You’ve reviewed all the available cards.');
-      return;
-    }
-    add({'input': '', 'reply': x});
-  }
-
-  void add(Obj result) {
-    setState(() {
-      log.add(result);
-      error = '';
-    });
-    if (scroll.hasClients) scroll.jumpTo(0);
-    play(result['reply']['kana']);
-  }
-
-  Future<void> send({
-    String? text,
-    String? audio,
-    bool automatic = false,
-  }) async {
-    if (pending || !online || audio == null && (text ?? '').trim().isEmpty) {
-      return;
-    }
-    quiet();
-    FocusScope.of(context).unfocus();
-    setState(() {
-      pending = true;
-      error = '';
-    });
-    if (scroll.hasClients) scroll.jumpTo(0);
+  Future<void> send([String? clip]) async {
+    final turn = ++generation;
+    setState(() => pending = true);
     try {
-      final history = log.reversed
-          .take(4)
-          .toList()
-          .reversed
-          .expand((e) => [e['input'], e['reply']['jp']])
-          .toList();
       final result = await h.api('tutor', {
         if (widget.focus != 0) 'focus': widget.focus,
-        'history': history,
-        'text': ?text,
-        'audio': ?audio,
+        'history': log.expand((e) => [e['input'], e['reply']['jp']]).toList(),
+        if (clip == null) 'text': greeting else 'audio': clip,
       });
-      if (!mounted) return;
-      if (!automatic) ask.clear();
-      add({...result, 'automatic': automatic});
+      if (!mounted || turn != generation) return;
+      log.add(result);
+      if (log.length > 4) log.removeAt(0);
+      final x = result['reply'] as Obj;
+      final target = term(x);
+      final painter = wordPainter(target);
+      final size = painter.size;
+      painter.dispose();
+      setState(() {
+        reply = x;
+        pending = false;
+        speaking = true;
+        glyphSize = size;
+      });
+      if (MediaQuery.disableAnimationsOf(context)) {
+        morph.value = 1;
+      } else {
+        morph.forward(from: 0);
+      }
+      try {
+        await tts.setLanguage('ja-JP');
+        await tts.setSpeechRate(.43);
+        await tts.awaitSpeakCompletion(true);
+        if (!mounted || turn != generation) return;
+        await tts.speak(x['kana']).timeout(const Duration(seconds: 40));
+      } catch (_) {
+        if (mounted && turn == generation) {
+          h.toast('Japanese audio is unavailable.');
+        }
+      }
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted && turn == generation) h.toast(e);
     } finally {
-      if (mounted) setState(() => pending = false);
+      if (mounted && turn == generation) {
+        setState(() {
+          pending = false;
+          speaking = false;
+        });
+      }
     }
   }
 
-  Widget teaching(Obj item, int i) {
-    final x = item['reply'], msg = item['input'];
-    final jp = x['jp'] as String;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
-      child: panel([
-        if (msg != '' && item['automatic'] != true) ...[
-          sub('You  ·  $msg'),
-          const Divider(height: 28),
-        ],
-        Row(
-          children: [
-            Expanded(child: label(online ? 'Yuki  ·  日本語' : 'Listen & repeat')),
-            IconButton(
-              tooltip: 'Listen',
-              onPressed: listening || pending ? null : () => play(x['kana']),
-              icon: const Icon(Icons.volume_up_rounded, color: jade),
-            ),
-          ],
-        ),
-        TweenAnimationBuilder<double>(
-          key: ValueKey(i),
-          duration: Duration(
-            milliseconds: MediaQuery.disableAnimationsOf(context)
-                ? 1
-                : math.min(1700, 360 + jp.length * 40),
-          ),
-          tween: Tween(begin: 0, end: 1),
-          builder: (_, v, child) => Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                jp.characters
-                    .take((jp.characters.length * v).ceil())
-                    .toString(),
-                style: TextStyle(
-                  fontSize: jp.length < 12 ? 32 : 23,
-                  fontWeight: FontWeight.w900,
-                  color: ink,
-                  height: 1.42,
-                ),
-              ),
-              gap(7),
-              Opacity(
-                opacity: (v * 2).clamp(0.0, 1.0),
-                child: txt(x['kana'], 17, jade),
-              ),
-              if ((x['example'] ?? '') != '') ...[
-                gap(7),
-                txt(x['example'], 18),
-              ],
-              gap(14),
-              Opacity(
-                opacity: (v * 2 - 1).clamp(0.0, 1.0),
-                child: txt(h.meaning(x), 16, muted),
-              ),
-            ],
-          ),
-        ),
-      ]),
-    );
+  String term(Obj x) {
+    final word = (x['term'] ?? '').toString().trim();
+    if (word.isNotEmpty) return word;
+    return (x['jp'] as String)
+        .split(RegExp('[、。？！]'))
+        .first
+        .characters
+        .take(10)
+        .toString();
   }
+
+  TextPainter wordPainter(String text) => TextPainter(
+    text: TextSpan(text: text, style: wordPainterStyle),
+    textDirection: TextDirection.ltr,
+  )..layout();
 
   @override
   Widget build(BuildContext context) {
-    final mode = listening
-        ? 'Listening…'
-        : pending
-        ? 'Thinking…'
-        : speaking
-        ? 'Speaking…'
-        : online
-        ? 'Your turn'
-        : 'Card practice';
+    const tabs = ['Today', 'Path', 'Yuki', 'Play', 'Friends'];
+    final x = reply;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (did, _) {
         if (!did) h.back();
       },
       child: Scaffold(
-        body: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0xffe6dfff), Colors.white, Color(0xfff3efff)],
-            ),
-          ),
-          child: SafeArea(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 726),
-                child: LayoutBuilder(
-                  builder: (_, box) {
-                    final tiny = box.maxHeight < 480;
-                    final height = tiny
-                        ? 64.0
-                        : (box.maxHeight * .26).clamp(105.0, 220.0);
-                    return Column(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Row(
-                            children: [
-                              IconButton(
-                                tooltip: 'Back',
-                                icon: const Icon(Icons.arrow_back_rounded),
-                                onPressed: h.back,
-                              ),
-                              Expanded(
-                                child: Center(
-                                  child: txt('Yuki', 21, ink, FontWeight.w900),
-                                ),
-                              ),
-                              pill(h.me['level'] ?? ''),
-                            ],
+        backgroundColor: const Color(0xfffaf9ff),
+        extendBody: true,
+        bottomNavigationBar: dock(tabs, 2, (i) {
+          if (i == 2) {
+            toggle();
+          } else {
+            h.tab(tabs[i]);
+          }
+        }, recording: listening),
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final maxW = math.min(680.0, box.maxWidth - 44);
+              final scale = math.min(1.0, maxW / math.max(1, glyphSize.width));
+              final space = box.maxHeight * .40;
+              return Semantics(
+                button: true,
+                label: listening
+                    ? 'Finish speaking'
+                    : online
+                    ? 'Speak to Yuki. Short audio is sent for transcription.'
+                    : 'Preview voice-reactive smoke',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: toggle,
+                  onLongPress: listening
+                      ? () async {
+                          generation++;
+                          silence?.cancel();
+                          limit?.cancel();
+                          setState(() => listening = false);
+                          await recorder.cancel();
+                        }
+                      : null,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      RepaintBoundary(
+                        child: CustomPaint(
+                          painter: Vapor(
+                            clock,
+                            morph,
+                            energy,
+                            listening,
+                            pending,
+                            speaking,
+                            inkShader,
+                            space,
                           ),
                         ),
-                        Expanded(
-                          child: ListView(
-                            controller: scroll,
-                            padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
-                            children: [
-                              SizedBox(
-                                height: height,
-                                child: Motion(
-                                  (t) => Stack(
-                                    alignment: Alignment.center,
-                                    children: [
-                                      Positioned.fill(
-                                        child: CustomPaint(
-                                          painter: Ribbons(
-                                            t,
-                                            voice: true,
-                                            energy: speaking || listening
-                                                ? 1.14
-                                                : pending
-                                                ? 0.85
-                                                : .45,
-                                          ),
-                                        ),
-                                      ),
-                                      for (int i = 0; i < 3; i++)
-                                        Transform.scale(
-                                          scale:
-                                              1 +
-                                              .55 *
-                                                  ((t / (2 * math.pi) + i / 3) %
-                                                      1),
-                                          child: Container(
-                                            width: height * .63,
-                                            height: height * .63,
-                                            decoration: BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              border: Border.all(
-                                                color: jade.withValues(
-                                                  alpha:
-                                                      .23 *
-                                                      (1 -
-                                                          (t / (2 * math.pi) +
-                                                                  i / 3) %
-                                                              1),
+                      ),
+                      if (x != null)
+                        AnimatedBuilder(
+                          animation: morph,
+                          builder: (context, child) {
+                            final v = Curves.easeOut.transform(
+                              ((morph.value - .30) / .70).clamp(0.0, 1.0),
+                            );
+                            return Opacity(
+                              opacity: v,
+                              child: ImageFiltered(
+                                enabled: v < 1,
+                                imageFilter: ui.ImageFilter.blur(
+                                  sigmaX: 18 * (1 - v),
+                                  sigmaY: 12 * (1 - v),
+                                ),
+                                child: v >= 1
+                                    ? child
+                                    : ColorFiltered(
+                                        colorFilter: ColorFilter.mode(
+                                          Colors.white.withValues(
+                                            alpha:
+                                                1 -
+                                                Curves.easeInOut.transform(
+                                                  ((morph.value - .47) / .4)
+                                                      .clamp(0.0, 1.0),
                                                 ),
-                                                width: 2,
-                                              ),
-                                            ),
                                           ),
+                                          BlendMode.srcATop,
                                         ),
-                                      Transform.translate(
-                                        offset: Offset(0, math.sin(t * 2) * 4),
-                                        child: GestureDetector(
-                                          onTap:
-                                              log.isEmpty ||
-                                                  pending ||
-                                                  listening
-                                              ? null
-                                              : () => speaking
-                                                    ? quiet()
-                                                    : play(
-                                                        log.last['reply']['kana'],
-                                                      ),
-                                          child: Container(
-                                            decoration: const BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              gradient: glow,
-                                              boxShadow: depth,
-                                            ),
-                                            child: face(0, height * .6),
-                                          ),
+                                        child: child,
+                                      ),
+                              ),
+                            );
+                          },
+                          child: SingleChildScrollView(
+                            key: ValueKey(log.last),
+                            padding: EdgeInsets.only(
+                              top: math.max(
+                                0,
+                                space - glyphSize.height * scale / 2,
+                              ),
+                              bottom: 30,
+                            ),
+                            child: Center(
+                              child: SizedBox(
+                                width: maxW,
+                                child: Column(
+                                  children: [
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        term(x),
+                                        textScaler: TextScaler.noScaling,
+                                        style: wordPainterStyle,
+                                      ),
+                                    ),
+                                    if (term(x) != x['jp']) ...[
+                                      gap(9),
+                                      Text(
+                                        x['jp'],
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          fontSize: 23,
+                                          color: ink,
+                                          fontWeight: FontWeight.w700,
+                                          height: 1.55,
                                         ),
                                       ),
                                     ],
-                                  ),
-                                  seconds: 3,
-                                ),
-                              ),
-                              Center(
-                                child: speaking
-                                    ? TextButton.icon(
-                                        onPressed: quiet,
-                                        icon: const Icon(
-                                          Icons.stop_circle_rounded,
+                                    if (x['kana'] != x['jp']) ...[
+                                      gap(7),
+                                      Text(
+                                        x['kana'],
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          color: Color(0xff116f82),
+                                          fontSize: 16,
+                                          height: 1.55,
                                         ),
-                                        label: Text(mode),
-                                      )
-                                    : Padding(
-                                        padding: const EdgeInsets.all(10),
-                                        child: label(mode),
                                       ),
-                              ),
-                              if (!online) ...[
-                                sub(
-                                  'AI is off. Review your cards with Japanese audio here. Connect OpenAI in Studio for conversation and personalised coaching.',
+                                    ],
+                                    gap(19),
+                                    Text(
+                                      h.meaning(x),
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Color(0xff453960),
+                                        fontSize: 17,
+                                        height: 1.55,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                gap(),
-                              ],
-                              if (error != '') ...[
-                                txt(error, 14, red),
-                                gap(),
-                                if (log.isEmpty && online)
-                                  action(
-                                    'Try again',
-                                    Icons.replay,
-                                    () => send(text: greeting, automatic: true),
-                                  ),
-                              ],
-                              if (pending) ...[meter(.65), gap()],
-                              for (int i = log.length - 1; i >= 0; i--)
-                                teaching(log[i], i),
-                            ],
+                              ),
+                            ),
                           ),
                         ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-                          child: online
-                              ? Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (!listening)
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: TextField(
-                                              controller: ask,
-                                              enabled: !pending,
-                                              maxLength: 600,
-                                              decoration: const InputDecoration(
-                                                hintText:
-                                                    '日本語, தமிழ் or English',
-                                                counterText: '',
-                                              ),
-                                              onSubmitted: (s) => send(text: s),
-                                            ),
-                                          ),
-                                          gap(8),
-                                          IconButton.filled(
-                                            tooltip: 'Send',
-                                            onPressed: pending
-                                                ? null
-                                                : () => send(text: ask.text),
-                                            icon: const Icon(
-                                              Icons.arrow_upward_rounded,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    if (!tiny || listening) ...[
-                                      gap(9),
-                                      AbsorbPointer(
-                                        absorbing: pending,
-                                        child: Mic(
-                                          send: (a) => send(audio: a),
-                                          onRecording: (value) {
-                                            if (value) quiet();
-                                            setState(() => listening = value);
-                                          },
-                                        ),
-                                      ),
-                                      if (!listening)
-                                        sub(
-                                          'Short Japanese clips go to AI for transcription.',
-                                        ),
-                                    ],
-                                  ],
-                                )
-                              : action(
-                                  'Next practice card',
-                                  Icons.skip_next_rounded,
-                                  local,
-                                ),
-                        ),
-                      ],
-                    );
-                  },
+                    ],
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
         ),
       ),
     );
+  }
+}
+
+const wordPainterStyle = TextStyle(
+  fontFamily: 'BenJP',
+  fontSize: 88,
+  height: 1.35,
+  fontWeight: FontWeight.w900,
+  color: Color(0xff6133d8),
+);
+
+class Vapor extends CustomPainter {
+  final AnimationController clock, morph;
+  final VoiceEnergy energy;
+  final bool listening, pending, speaking;
+  final ui.FragmentShader? shader;
+  final double anchor;
+  Vapor(
+    this.clock,
+    this.morph,
+    this.energy,
+    this.listening,
+    this.pending,
+    this.speaking,
+    this.shader,
+    this.anchor,
+  ) : super(repaint: Listenable.merge([clock, morph]));
+  @override
+  bool shouldRepaint(Vapor old) => true;
+  @override
+  void paint(Canvas c, Size s) {
+    // Keep the noise field continuous across repeats of the animation clock.
+    final t =
+        (clock.lastElapsedDuration?.inMicroseconds ?? 0) *
+        (math.pi * 8 / Duration.microsecondsPerMinute);
+    final v = morph.value;
+    final voice = listening
+        ? energy.power
+        : pending
+        ? .45
+        : speaking
+        ? .18
+        : .0;
+    final focus = Curves.easeInOut.transform((v / .48).clamp(0.0, 1.0));
+    final reveal = Curves.easeInOut.transform(
+      ((v - .45) / .55).clamp(0.0, 1.0),
+    );
+    final width = math.min(s.width * 1.15, s.height * 1.13);
+    final height = width * .84;
+    final center = Offset(
+      s.width * .5,
+      s.height * .5 + (anchor - s.height * .5) * focus,
+    );
+    final bounds = Offset.zero & s;
+    final paint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          Color.lerp(const Color(0xffcfc5f4), const Color(0xffaaa0d7), focus)!,
+          const Color(0xffede9fb),
+          const Color(0xfffaf9ff),
+        ],
+        stops: const [0, .59, 1],
+      ).createShader(Rect.fromCircle(center: center, radius: width * .67));
+    c.drawRect(bounds, paint);
+    paint.shader = null;
+    c.drawCircle(
+      Offset(s.width * .75, s.height * .23),
+      width * .105,
+      paint..color = const Color(0x11ff7492),
+    );
+    c.save();
+    c.clipRect(bounds);
+    c.translate(center.dx, center.dy);
+    c.scale(1 - .25 * reveal, 1 - .69 * reveal);
+    c.translate(-width / 2, -height / 2);
+    final area = Rect.fromLTWH(0, 0, width, height);
+    final ink = shader;
+    if (ink != null) {
+      ink
+        ..setFloat(0, width)
+        ..setFloat(1, height)
+        ..setFloat(2, t)
+        ..setFloat(3, voice)
+        ..setFloat(4, listening ? energy.air : 0)
+        ..setFloat(5, focus);
+      c.drawRect(area, Paint()..shader = ink);
+    } else {
+      for (int i = 0; i < 18; i++) {
+        final a = i * 2.4 + t * (i.isEven ? .31 : -.27);
+        final pos = Offset(
+          width * (.5 + .23 * math.cos(a)),
+          height * (.5 + .22 * math.sin(a * 1.45)),
+        );
+        final r = width * (.21 + voice * .07 + .046 * math.sin(a * 2));
+        final tint = i < 6
+            ? const Color(0xff9363ee)
+            : i < 12
+            ? const Color(0xffff8dbb)
+            : Colors.white;
+        final color = Color.lerp(tint, Colors.white, focus)!;
+        paint
+          ..color = Colors.white
+          ..shader = RadialGradient(
+            colors: [color.withValues(alpha: .72), color.withValues(alpha: 0)],
+          ).createShader(Rect.fromCircle(center: pos, radius: r));
+        c.drawCircle(pos, r, paint);
+      }
+    }
+    c.restore();
+    if (reveal > 0) {
+      c.drawRect(
+        bounds,
+        Paint()
+          ..color = const Color(0xfffaf9ff).withValues(alpha: reveal * .83),
+      );
+    }
   }
 }

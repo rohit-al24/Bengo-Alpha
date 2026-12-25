@@ -1,10 +1,77 @@
 import 'dart:typed_data';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:bengo/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+Future<bool> reachable() async => true;
 void main() {
+  testWidgets("Offline startup can retry without losing the login screen", (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    bool up = false;
+    await tester.pumpWidget(BenGo(probe: () async => up));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('Contact support'), findsOneWidget);
+    up = true;
+    await tester.tap(find.text('Try again'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(Access), findsOneWidget);
+  });
+  test(
+    'Voice bands respond separately to bass, speech and high frequencies',
+    () {
+      VoiceEnergy tone(int frequency) {
+        final samples = ByteData(3200);
+        for (int i = 0; i < 1600; i++) {
+          samples.setInt16(
+            i * 2,
+            (1600 * math.sin(2 * math.pi * frequency * i / 16000)).round(),
+            Endian.little,
+          );
+        }
+        return VoiceEnergy()..read(samples.buffer.asUint8List());
+      }
+
+      expect(tone(0).power, 0);
+      final low = tone(100), speech = tone(950), high = tone(5400);
+      expect(low.bass, greaterThan(low.mid));
+      expect(speech.mid, greaterThan(speech.bass));
+      expect(high.air, greaterThan(high.mid));
+    },
+  );
+  testWidgets('Yuki shows only the voice stage and dock without AI', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await tester.pumpWidget(const BenGo(probe: reachable));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    final h = tester.state<Hub>(find.byType(Home));
+    h.update(() {
+      h.data = {
+        'user': {'id': 1},
+        'ai': false,
+      };
+      h.page = 'Yuki';
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.byType(Yuki), findsOneWidget);
+    expect(find.text('Today'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byIcon(Icons.arrow_back_rounded), findsNothing);
+    expect(find.text('Next practice card'), findsNothing);
+    expect(
+      find.byWidgetPredicate((w) => w is CustomPaint && w.painter is Vapor),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
   test('Mono WAV headers match audio', () {
     final b = wave(Uint8List(32000));
     expect(b.length, 32044);
@@ -12,7 +79,7 @@ void main() {
   });
   testWidgets('Create account and switch to sign in', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
-    await tester.pumpWidget(const BenGo());
+    await tester.pumpWidget(const BenGo(probe: reachable));
     await tester.pump();
     expect(find.byType(Greeting), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 1700));
@@ -33,7 +100,7 @@ void main() {
     'Eight long player names and bilingual answers fit narrow and wide battle views',
     (tester) async {
       FlutterSecureStorage.setMockInitialValues({});
-      await tester.pumpWidget(const BenGo());
+      await tester.pumpWidget(const BenGo(probe: reachable));
       await tester.pump();
       await tester.pump(const Duration(seconds: 3));
       final h = tester.state<Hub>(find.byType(Home));

@@ -346,4 +346,65 @@ td:last-child {
   color: #a12721;
 }
 
-aside .brand {font-size:17px;gap:6px;flex-wrap:wrap} aside .brand small {display:none}
+aside .brand {
+  font-size: 17px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+aside .brand small {
+  display: none;
+}
+
+.model-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+.model-status button {
+  white-space: nowrap;
+  font-size: 13px;
+  padding: 7px 12px;
+}
+.problem {
+  color: #a12721;
+}
+#ai footer {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+#ai select:disabled {
+  background: #f5f3ff;
+  opacity: 0.85;
+}
+
+.questionPool {
+  max-width: 900px;
+  display: grid;
+  gap: 16px;
+}
+.questionPool textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 330px;
+  resize: vertical;
+  background: #faf9ff;
+  border: 1px solid #d9d2fa;
+  border-radius: 16px;
+  color: #261956;
+  padding: 18px;
+  font:
+    15px/1.55 Consolas,
+    monospace;
+}
+.questionPool p {
+  margin: 0;
+}
+.questionPool summary {
+  cursor: pointer;
+  color: #5c38d6;
+  font-weight: 700;
+}
+.questionPool output {
+  font-weight: 600;
+}

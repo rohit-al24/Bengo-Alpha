@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 include = [
     'README.md', 'vocabulary-audit.csv','backend/load-check.js', 'Dockerfile', '.dockerignore',
-    'backend/studio.jsx','backend/ai.js','backend/royale.js','backend/stories.js', 'backend/db.js', 'backend/server.js', 'backend/setup.js',
+    'backend/lessons.js','backend/studio.jsx','backend/ai.js','backend/royale.js','backend/stories.js', 'backend/db.js', 'backend/server.js', 'backend/setup.js',
     'backend/package.json', 'backend/package-lock.json', 'backend/.env.example',
     'backend/data/*.txt', 'backend/public/*.js', 'backend/public/*.html',
     'backend/public/brand.png','backend/public/*.css', 'backend/test/*.js', 'app/build/web/**/*',
@@ -25,7 +25,7 @@ def package():
     with ZipFile(output) as z:
         assert z.testzip() is None
         for key in ['backend/.env.example','backend/public/index.html','backend/server.js',
-                    'app/build/web/main.dart.js','app/build/web/assets/assets/mark.png','app/build/web/assets/assets/characters.png','app/build/web/assets/assets/animals.png','app/build/web/assets/assets/fuji.png', 'backend/public/brand.png','app/build/web/assets/fonts/notosansjp.ttf',
+                    'app/build/web/main.dart.js','app/build/web/assets/assets/mark.png','app/build/web/assets/assets/characters.png','app/build/web/assets/assets/animals.png','app/build/web/assets/assets/fuji.png','app/build/web/assets/assets/games.png','app/build/web/assets/assets/ink.frag', 'backend/public/brand.png','app/build/web/assets/fonts/notosansjp.ttf',
                     'backend/data/N5.txt','backend/data/N1.txt','.dockerignore']:
             assert key in z.namelist(), key
         print(f'{output.name}: {len(paths)} files, {output.stat().st_size//1024} KiB, clean ZIP test')

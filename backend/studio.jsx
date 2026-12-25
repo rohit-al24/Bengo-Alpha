@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 
+const names = {
+  openai: "OpenAI",
+  groq: "Groq",
+  gemini: "Google Gemini",
+  anthropic: "Anthropic Claude",
+};
 const levels = ["N5", "N4", "N3", "N2", "N1"];
 const brand = (
   <div className="brand">
@@ -243,62 +249,376 @@ function Library({ view, list, edit, reload }) {
     </>
   );
 }
-function Connection({ ai, save, test, busy }) {
+function QuestionBank({ api, data }) {
+  const lessons = data.lessons.filter((l) =>
+    data.content.some((c) => c.lesson === l.id && c.active),
+  );
+  const [lesson, choose] = useState(lessons[0]?.id),
+    [value, write] = useState(""),
+    [note, setNote] = useState(""),
+    [loading, setLoading] = useState(true);
+  const patterns = data.content
+    .filter((c) => c.lesson === lesson && c.active)
+    .map((c) => c.jp);
+  useEffect(() => {
+    if (!lesson) return;
+    let alive = true;
+    setLoading(true);
+    setNote("");
+    write("");
+    api("admin/grammar?lesson=" + lesson)
+      .then((rows) => {
+        if (alive) {
+          write(JSON.stringify(rows, null, 2));
+          setLoading(false);
+          setNote(rows.length + " saved questions");
+        }
+      })
+      .catch((e) => {
+        if (alive) setNote(e.message);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [lesson]);
+  async function save() {
+    try {
+      const questions = JSON.parse(value);
+      if (!Array.isArray(questions)) throw new Error("Use a JSON array.");
+      if (
+        !confirm(
+          "Replace this lesson’s question pool with " +
+            questions.length +
+            " questions?",
+        )
+      )
+        return;
+      setLoading(true);
+      const result = await api("admin/grammar", { lesson, questions });
+      setNote(result.count + " questions saved");
+    } catch (e) {
+      setNote(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+  if (!lesson) return <p>Add a grammar pattern first.</p>;
+  return (
+    <section className="box questionPool">
+      <h2>Grammar question bank</h2>
+      <label>
+        Lesson
+        <select value={lesson} onChange={(e) => choose(Number(e.target.value))}>
+          {lessons.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.level} · Lesson {l.ordinal} · {l.title}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p>Patterns · {patterns.join("　")}</p>
+      <p className="sub">
+        Each test draws up to 10 random questions. Use an exact pattern and 2–4
+        choices. Answer 1 means the first choice. An empty list restores
+        built-in questions.
+      </p>
+      <details>
+        <summary>JSON example</summary>
+        <pre>
+          {JSON.stringify(
+            [
+              {
+                pattern: "をください",
+                prompt: "水＿＿。 (Water, please.)",
+                choices: ["をください", "でした", "の"],
+                answer: 1,
+              },
+            ],
+            null,
+            2,
+          )}
+        </pre>
+      </details>
+      <label>
+        Import JSON
+        <input
+          type="file"
+          accept=".json,application/json"
+          disabled={loading}
+          onChange={async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            setLoading(true);
+            try {
+              write(JSON.stringify(JSON.parse(await file.text()), null, 2));
+              setNote("Preview loaded. Save to publish.");
+            } catch {
+              setNote("Check the file format. Use UTF-8 JSON.");
+            } finally {
+              setLoading(false);
+              e.target.value = "";
+            }
+          }}
+        />
+      </label>
+      <label>
+        Edit questions
+        <textarea
+          value={value}
+          disabled={loading}
+          spellCheck={false}
+          onChange={(e) => {
+            write(e.target.value);
+            setNote("Unsaved changes");
+          }}
+        />
+      </label>
+      <button disabled={loading} onClick={save}>
+        Save question bank
+      </button>{" "}
+      <output aria-live="polite">{note}</output>
+    </section>
+  );
+}
+function Connection({ ai, save, test, busy, api }) {
+  const [provider, choose] = useState(ai.provider),
+    [key, enter] = useState(""),
+    [models, list] = useState(null),
+    [error, fail] = useState(""),
+    [revision, reload] = useState(0);
+  const [voice, setVoice] = useState(
+    ai.provider === "anthropic" ? ai.voiceProvider : "",
+  );
+  const stored = ai.available[provider],
+    active = provider === ai.provider;
+  const ready = !!key.trim() || stored;
+  const loading = ready && !error && !models;
+  useEffect(() => {
+    let cancelled = false;
+    list(null);
+    fail("");
+    if (!ready) return;
+    const timer = setTimeout(
+      async () => {
+        try {
+          const result = await api("admin/models", {
+            provider,
+            key: key.trim(),
+          });
+          if (provider === "anthropic" && voice && !cancelled)
+            result.speech = (
+              await api("admin/models", { provider: voice })
+            ).speech;
+          if (!cancelled) list(result);
+        } catch (e) {
+          if (!cancelled) fail(e.message);
+        }
+      },
+      key ? 650 : 0,
+    );
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [key, provider, revision, stored, voice]);
+  function picker(field, label, items, preferred) {
+    const value =
+      active && items?.includes(ai[field])
+        ? ai[field]
+        : items?.find((id) => preferred.includes(id)) || items?.[0] || "";
+    return (
+      <label>
+        {label}
+        <select
+          name={field}
+          required
+          disabled={busy || !items?.length}
+          defaultValue={value}
+          key={provider + field + value + revision}
+        >
+          {items?.length ? (
+            items.map((id) => (
+              <option key={id} value={id}>
+                {id}
+              </option>
+            ))
+          ) : (
+            <option value="">
+              {loading
+                ? "Loading models…"
+                : models
+                  ? "No compatible models listed"
+                  : "Waiting for models"}
+            </option>
+          )}
+        </select>
+      </label>
+    );
+  }
   return (
     <form
       className="box"
       id="ai"
       onSubmit={(e) => {
         e.preventDefault();
-        save("settings", values(e.currentTarget));
+        if (models?.text.length && models?.speech.length)
+          save("settings", values(e.currentTarget));
       }}
     >
-      <h2>OpenAI connection</h2>
+      <h2>AI connection</h2>
       <p className="sub">
-        Generate room scripts and Yuki lessons. Short microphone attempts are
-        sent for transcription.
+        The text provider receives lessons, transcripts and room prompts. Short
+        voice clips go to the transcription provider.
       </p>
-      <Field
-        name="key"
-        type="password"
-        label={
-          ai.configured
-            ? "Replacement API key · leave blank to keep"
-            : "API key"
-        }
-        optional
-      />
-      <Field name="model" label="Text model" value={ai.model} />
-      <Field name="speech" label="Transcription model" value={ai.speech} />
+      <label>
+        API provider
+        <select
+          name="provider"
+          value={provider}
+          disabled={busy}
+          onChange={(e) => {
+            enter("");
+            list(null);
+            fail("");
+            setVoice("");
+            choose(e.target.value);
+          }}
+        >
+          {Object.entries(names).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        {stored ? "API key · leave blank to keep" : "API key"}
+        <input
+          type="password"
+          name="key"
+          autoComplete="new-password"
+          disabled={busy}
+          value={key}
+          onChange={(e) => {
+            enter(e.target.value);
+            list(null);
+            fail("");
+          }}
+          placeholder={stored ? "Saved key" : "Paste your provider key"}
+        />
+      </label>
+      <div className="model-status">
+        <span aria-live="polite" className={error ? "problem" : "sub"}>
+          {error ||
+            (!ready
+              ? "Enter a key to load models automatically."
+              : loading
+                ? "Fetching model list…"
+                : models.text.length +
+                  " text · " +
+                  models.speech.length +
+                  " transcription")}
+        </span>
+        <button
+          type="button"
+          className="light"
+          disabled={!ready || busy || loading}
+          onClick={() => reload(revision + 1)}
+        >
+          Refresh models
+        </button>
+      </div>
+      {picker("model", "Text model", models?.text, [
+        "gpt-5.4-mini",
+        "llama-3.3-70b-versatile",
+      ])}
+      {provider === "anthropic" && (
+        <label>
+          Transcription provider
+          <select
+            required
+            name="voiceProvider"
+            value={voice}
+            disabled={busy}
+            onChange={(e) => {
+              list(null);
+              setVoice(e.target.value);
+            }}
+          >
+            <option value="">Choose a saved provider</option>
+            {["openai", "groq", "gemini"]
+              .filter((p) => ai.available[p])
+              .map((p) => (
+                <option key={p} value={p}>
+                  {names[p]}
+                </option>
+              ))}
+          </select>
+          <small>
+            Save an OpenAI, Groq or Gemini connection first for voice input.
+          </small>
+        </label>
+      )}
+      {picker("speech", "Transcription model", models?.speech, [
+        "gpt-transcribe",
+        "whisper-large-v3-turbo",
+      ])}
+      {models && (!models.text.length || !models.speech.length) && (
+        <p role="alert">
+          Both model types are needed. Check the key’s permissions or choose
+          another provider.
+        </p>
+      )}
+      {ai.configured && (
+        <p className="sub">
+          Saved · {names[ai.provider]} · {ai.model} ·{" "}
+          {ai.provider === "anthropic" ? names[ai.voiceProvider] + " · " : ""}
+          {ai.speech}
+        </p>
+      )}
       <footer>
-        <button disabled={busy}>Save connection</button>
-        <button className="light" type="button" disabled={busy} onClick={test}>
+        <button
+          disabled={busy || !models?.text.length || !models?.speech.length}
+        >
+          Save connection
+        </button>
+        <button
+          type="button"
+          className="light"
+          disabled={busy || !active || !ai.configured || !!key}
+          onClick={test}
+        >
           Test saved text model
         </button>
       </footer>
-      <button
-        className="light"
-        type="button"
-        disabled={busy}
-        onClick={() => {
-          if (
-            confirm(
-              "Remove the stored key? An environment key will stay active.",
+      {stored && (
+        <button
+          type="button"
+          className="light"
+          disabled={busy}
+          onClick={() => {
+            if (
+              confirm(
+                "Remove this provider’s stored key? An environment key stays active.",
+              )
             )
-          )
-            save("settings", {
-              clear: true,
-              model: ai.model,
-              speech: ai.speech,
-            });
-        }}
-      >
-        Remove stored key
-      </button>
+              save("settings", {
+                provider,
+                clear: true,
+                model: ai.model,
+                speech: ai.speech,
+              });
+          }}
+        >
+          Remove stored key
+        </button>
+      )}
     </form>
   );
 }
+
 function Studio() {
+  const [saved, bump] = useState(0);
   const [data, set] = useState(null),
     [view, tab] = useState("Vocabulary"),
     [item, edit] = useState(null),
@@ -364,12 +684,14 @@ function Studio() {
       await api("admin/" + path, body);
       edit(null);
       await load();
+      bump((v) => v + 1);
       notify("Changes saved");
     });
   }
   const tabs = [
     "Vocabulary",
     "Grammar",
+    "Question bank",
     ...(data?.ai ? ["People", "Rooms", "AI settings"] : []),
   ];
   const library = tabs.slice(0, 2).includes(view);
@@ -395,7 +717,10 @@ function Studio() {
             "Active rooms",
             data.rooms.filter((x) => x.state === "playing").length,
           ],
-          ["OpenAI", data.ai?.configured ? "Connected" : "Set up"],
+          [
+            names[data.ai?.provider] || "AI",
+            data.ai?.configured ? "Connected" : "Set up",
+          ],
         ];
   return (
     <>
@@ -465,16 +790,14 @@ function Studio() {
                 </div>
               ))}
             </div>
-            {view === "AI settings" ? (
+            {view === "Question bank" ? (
+              <QuestionBank data={data} api={api} />
+            ) : view === "AI settings" ? (
               <Connection
-                key={
-                  data.ai.model + data.ai.speech + String(data.ai.configured)
-                }
+                key={saved}
                 ai={data.ai}
-                save={(path, body) => {
-                  document.querySelector("#ai input").value = "";
-                  save(path, body);
-                }}
+                api={api}
+                save={save}
                 busy={busy}
                 test={() =>
                   run(async () => {

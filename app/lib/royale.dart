@@ -196,7 +196,7 @@ Widget rules() => ExpansionTile(
       ),
       (
         Icons.stars_rounded,
-        'Earn 2 XP per correct answer and 20 XP for winning. Each previous consecutive win adds 2 more, up to 10 bonus XP.',
+        'Answer at least once to earn 5 XP. Get 1 per attempt, 2 per correct answer and 1 for each correct answer in the first half of the timer. Every three in your best combo adds 1. Win for 20 plus 2 per prior consecutive win, up to 10 extra.',
       ),
     ])
       ListTile(
@@ -208,20 +208,6 @@ Widget rules() => ExpansionTile(
 );
 
 extension Royale on Hub {
-  Widget battlePromo() => Column(
-    children: [
-      arenaBanner(
-        "${data['victories']?['wins'] ?? 0} wins  ·  ${data['victories']?['streak'] ?? 0} in a row",
-      ),
-      gap(12),
-      action(
-        'Create a battle room',
-        Icons.shield_rounded,
-        () => newRoom('royale'),
-      ),
-      rules(),
-    ],
-  );
   List<Widget> lobby() {
     final group = List<Obj>.from(room['people']),
         allowed = List<String>.from(room['allowed']);
@@ -581,10 +567,17 @@ extension Royale on Hub {
           ),
           gap(10),
         ],
-        title("+${self['xp']} XP earned"),
+        if (r['reward'] != null)
+          battleReward(r['reward'])
+        else
+          title(
+            self['attempts'] == 0
+                ? 'No answers submitted'
+                : "+${self['xp']} XP earned",
+          ),
         gap(6),
         sub(
-          "${self['correct']} correct  ·  Best combo ×${self['best']}  ·  ${self['streak']} consecutive wins",
+          "${self['attempts']} answered  ·  ${self['correct']} correct  ·  Best combo ×${self['best']}  ·  ${self['streak']} consecutive wins",
         ),
       ], color: lilac),
       gap(),

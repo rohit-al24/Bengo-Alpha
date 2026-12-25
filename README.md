@@ -22,9 +22,9 @@ The setup script only creates a missing .env. Never send this file, app secrets 
 
 ## Connect AI in Studio
 
-1. Open AI settings as an administrator. Enter your OpenAI API key. Save, then test the saved text model. This test makes a billable request. It does not test microphone access.
-2. Defaults are gpt-5.4-mini for JSON generation and gpt-transcribe for Japanese transcription. Choose other supported models in Studio if needed. The text model must support the Responses API with JSON object output. The audio model must accept WAV uploads on the transcriptions endpoint. See [model options](https://developers.openai.com/api/docs/models/gpt-5.4-mini) and [transcription guidance](https://developers.openai.com/api/docs/guides/speech-to-text).
-3. The key is encrypted in SQLite using APP_SECRET. Keep that secret stable and back it up separately. OPENAI_API_KEY is an optional server environment fallback. Leave the Studio key field blank to preserve the saved value. Removing it restores any environment fallback.
+1. In Studio → AI settings choose OpenAI, Groq, Google Gemini or Anthropic Claude before entering the API key. Studio automatically queries that provider's model list when a key is entered or already saved. Refresh models repeats the lookup. Saving activates the selected provider for all learners.
+2. Select text and Japanese transcription models. Studio filters provider IDs by name. Access to a model does not guarantee support for JSON or audio uploads. OpenAI uses Responses with JSON object output and Groq uses Chat Completions with JSON object output. Both use audio transcriptions for WAV. Gemini uses generateContent for text and short WAV transcription. For Claude, first save a Gemini, OpenAI or Groq connection, then select it as the transcription provider in Claude settings. That service receives audio and Claude receives the transcript. Test the saved text model and then try a voice turn. These calls may incur charges.
+3. Each provider's saved key is encrypted separately using APP_SECRET. Keep that secret stable and back it up separately. OPENAI_API_KEY, GEMINI_API_KEY, ANTHROPIC_API_KEY and GROQ_API_KEY are optional server fallbacks. Leaving the key blank preserves the saved value. Removing the stored key restores that provider's environment fallback.
 4. API credentials stay on the server. No preset scripts are served. If the key is missing, invalid, over quota or the response is malformed, the host sees an error and can retry. Non-AI lessons, quizzes, chat and matches remain available.
 
 ## Try three characters
@@ -39,13 +39,27 @@ The check is a reading match. It cannot certify pronunciation, accent or pitch. 
 
 ## Students and Yuki
 
-Register with email, password and matching confirmation. Pick one of six avatars, a display name, a current level, a goal and a support language. Email addresses are unverified. No OTP is sent. New students share the generated @handle shown in Friends. Existing username-only accounts keep their previous credentials. Studio still accepts its original admin username.
+Register with email, password and matching confirmation. Choose a photo or one of twelve avatars, a username, a display name, a current level, a goal and a support language. Email addresses are unverified. No OTP is sent. New students share the chosen @handle shown in Friends. Existing username-only accounts keep their previous credentials. Studio still accepts its original admin username.
 
-Tap the fox on Today or the middle Yuki button for full-screen practice. Yuki starts a turn automatically when AI is connected. This can incur charges. The model receives the last four exchanges, the selected card if any, and small samples of current-level learned items, mistakes and new vocabulary and grammar. The assistant speaks using the device's Japanese voice. Tap Listen to replay. Without a key, Yuki offers card practice with device audio. Live conversations and generated rooms require AI. Review privacy, voice permissions and spending limits before opening registration.
+Tap Talk to Yuki on Today or the middle Yuki button for full-screen practice. Yuki starts a turn automatically when AI is connected. This can incur charges. The model receives the last four exchanges, the selected card if any, and small samples of current-level learned items, mistakes and new vocabulary and grammar. The assistant speaks using the device's Japanese voice. Tap the smoke or center dock icon to start listening. Tap again to send, or pause after speaking. A turn lasts at most 16 seconds. Long press the smoke to discard an active recording. When AI is connected, each submitted clip is sent to the server for transcription. Without AI, the voice visualization runs locally and no audio is sent. Live conversations and generated rooms require AI. Review privacy, voice permissions and spending limits before opening registration.
 
 ## Course and practice
 
-The initial import uses backend/data. Existing installations migrate automatically. Back up the database first. Edit published lessons in Studio. The Path tab includes core sets and More vocabulary for the additional bank. Each vocabulary or grammar set opens a separate test after its last new card. Incomplete tests and unclaimed rewards resume from Today. A new card earns 2 XP. Completing a set test unlocks a single claim of 10 XP plus 1 per correct answer. No minimum grade is required. Misses can be retried and are queued for the next local day. Intervals go up to 30 days. Profile defaults to Asia/Kolkata.
+The first startup migrates existing SQLite installations. Back up the database first. Path has independent bottom-up Vocabulary, Grammar and Kanji tracks per JLPT level. The migration assigns lesson IDs and builds kanji reading lessons from unambiguous Japanese spellings in the existing vocabulary. The first lesson in each subject opens immediately. Choose Learn or go straight to Test. Complete all questions to open the next pair of nodes. There is no pass threshold. The first submission pays 10 XP plus 1 per correct answer in one transaction. Card study, individual answers, daily tests, recall, retries and retakes award no XP. Previously earned XP stays intact. Existing unclaimed rewards can still be claimed. Misses return for review the next local day. Intervals go up to 30 days. The default time zone is Asia/Kolkata.
+
+### Grammar question bank
+
+In Studio → Question bank, admins and editors can choose a grammar lesson, load a UTF-8 JSON array from a file or edit it directly. Use an exact published pattern displayed above the editor, a unique prompt, two to four distinct choices and a one-based answer index.
+
+```json
+[{"pattern":"をください","prompt":"水＿＿。 (Water, please.)","choices":["をください","でした","の"],"answer":1}]
+```
+
+Saving replaces the selected lesson’s pool after validation. Use up to 500 questions per lesson within the request limit. Save an empty array to restore built-in questions. A new test or retake samples up to 10 without replacement. Unfinished tests resume the same questions. Vocabulary and kanji tests cover every card in their lesson.
+
+### Startup and contact
+
+The learner checks /health during the splash. A failed probe opens the retry and contact page. Set --dart-define=BENGO_SUPPORT=help@example.org or a public HTTPS contact URL when building Flutter. The default opens the owner's GitHub profile. A web client needs its initial application files served even when the API is unavailable.
 
 | Level | OpenJLPT IDs | Benkyo Nihango vocabulary | With Tamil |
 |---|---:|---:|---:|
@@ -58,11 +72,11 @@ The initial import uses backend/data. Existing installations migrate automatical
 
 The five downloaded [OpenJLPT vocabulary files](https://github.com/evanclan/OpenJLPT/tree/main/data/json/vocab) were compared to active database references by level. All 7808 IDs were present once. Different senses can share spellings. Of the original 160, 46 changed levels. See vocabulary-audit.csv for the 200 core entries, including nine editorial supplements. These are study estimates. The [JLPT FAQ](https://www.jlpt.jp/sp/e/faq/) explains why a definitive syllabus is unavailable. All core words and 26 starter patterns have Tamil. 6370 extra entries use English fallback. Some imported Tamil glosses need human review. See backend/data/CREDITS.txt for attribution and CC BY-SA 4.0 terms.
 
-Sushi Dash, Lantern Pairs and friend duels support additional practice. Room and chat synchronization uses polling. Studio editors can manage curriculum. Administrators also manage profiles, roles and API settings.
+Each completion automatically earns XP once. Lantern Pairs gives 5 for matching all five pairs, Sushi Dash gives 10 and friend duels and Story Theatre give each participant 15. Games do not extend the daily study streak. Room and chat synchronization uses polling. Studio editors can manage curriculum. Administrators also manage profiles, roles and API settings.
 
 ## Study streaks
 
-Finish a full vocabulary or grammar set test by midnight in your profile time zone. The study streak is counted on submission of the last answer regardless of score. Claiming XP, individual cards, daily practice, games and short retries do not count. Today shows a countdown while unprotected and offers a full retest of the last completed set without repeat XP. The new test-day ledger starts on upgrade. Historic general activity cannot reliably identify the completion date of a set, so prior general activity days do not count. XP, progress and unique set rewards are unchanged.
+Finish a full vocabulary, kanji or grammar lesson test by midnight in your profile time zone. The study streak is counted on submission of the last answer regardless of score. Claiming XP, individual cards, daily practice, games and short retries do not count. Today shows a countdown while unprotected and offers a full retest of the last completed set without repeat XP. The new test-day ledger starts on upgrade. Historic general activity cannot reliably identify the completion date of a set, so prior general activity days do not count. XP, progress and unique set rewards are unchanged.
 
 ## Word stories and Word Relay
 
@@ -80,7 +94,7 @@ Each match starts with four hearts per player and a four-second countdown. The s
 
 A wrong answer or timeout costs one heart, increasing to two for rounds 10–12. Wrong attempts enter the next-day review queue. Every second consecutive correct answer earns a shield that blocks one damage automatically. Every third earns a knife. Select a rival before answering to use it on a correct answer. Each player can hold one of each. Hits resolve together, including newly earned shields. The last surviving player wins. At the limit or after simultaneous elimination the last contenders are compared by hearts, points and correct answers. Exact ties share victory. A player must have answered correctly to win.
 
-Correct answers score 100 points plus up to 50 for speed and 50 for combos. Each earns 2 XP at settlement. A win adds 20 XP plus 2 per preceding consecutive win, capped at 10 extra XP. Battle win streaks are independent of daily study streaks. The timer runs on the server even when all clients disconnect. Open Friends to return. Eliminated players may spectate. Completed battle rooms include a card review with links to Yuki. The game itself uses the local catalogue and needs no AI key.
+Correct answers score 100 points plus up to 50 for speed and 50 for combos. At settlement each participant who submitted at least one answer can claim 5 XP plus 1 per attempted question, 2 per correct answer, 1 per correct answer submitted in the first half of its timer and 1 per three hits in the best combo. Timeouts earn nothing. Unclaimed rewards are also available in Play. A win adds 20 XP plus 2 per preceding consecutive win, capped at 10 extra XP. Battle win streaks are independent of daily study streaks. The timer runs on the server even when all clients disconnect. Open Play → Rooms to return. Eliminated players may spectate. Completed battle rooms include a card review with links to Yuki. The game itself uses the local catalogue and needs no AI key.
 
 ## Host the backend
 

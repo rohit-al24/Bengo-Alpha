@@ -527,7 +527,7 @@ extension Rooms on Hub {
         gap(),
         if (!data['ai'])
           txt(
-            'A Studio admin must connect OpenAI before the story can start.',
+            'A Studio admin must connect AI before the story can start.',
             14,
             red,
           ),
