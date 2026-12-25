@@ -1,0 +1,38 @@
+name: bengo
+description: Learn Japanese with friends in English and Tamil.
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: ^3.10.0
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.6.0
+  flutter_secure_storage: ^10.0.0
+  record: ^6.2.0
+  flutter_tts: ^4.2.3
+  image_picker: ^1.2.4
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/mark.png
+    - assets/characters.png
+    - assets/animals.png
+    - assets/fuji.png
+    - fonts/Roboto-LICENSE.txt
+    - fonts/notosansjp-LICENSE.txt
+    - fonts/notosanstamil-LICENSE.txt
+  fonts:
+    - family: Roboto
+      fonts:
+        - asset: fonts/Roboto.ttf
+    - family: BenJP
+      fonts:
+        - asset: fonts/notosansjp.ttf
+    - family: BenTamil
+      fonts:
+        - asset: fonts/notosanstamil.ttf

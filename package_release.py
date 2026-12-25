@@ -1,0 +1,33 @@
+"""Package a locally built Flutter web release with the BenGo server.
+Only explicit runtime inputs go in the archive. Run from the project root.
+"""
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+
+include = [
+    'README.md', 'vocabulary-audit.csv','backend/load-check.js', 'Dockerfile', '.dockerignore',
+    'backend/studio.jsx','backend/ai.js','backend/royale.js','backend/stories.js', 'backend/db.js', 'backend/server.js', 'backend/setup.js',
+    'backend/package.json', 'backend/package-lock.json', 'backend/.env.example',
+    'backend/data/*.txt', 'backend/public/*.js', 'backend/public/*.html',
+    'backend/public/brand.png','backend/public/*.css', 'backend/test/*.js', 'app/build/web/**/*',
+]
+def package():
+    root = Path(__file__).resolve().parent
+    paths = sorted({p for pattern in include for p in root.glob(pattern) if p.is_file()})
+    for file in paths:
+        assert file.resolve().is_relative_to(root)
+        assert file.name != '.env' and '.sqlite' not in file.name
+        assert 'store' not in file.parts and 'node_modules' not in file.parts
+    output = root / 'BenGo-deploy.zip'
+    with ZipFile(output, 'w', ZIP_DEFLATED, compresslevel=6) as z:
+        for file in paths:
+            z.write(file,file.relative_to(root).as_posix())
+    with ZipFile(output) as z:
+        assert z.testzip() is None
+        for key in ['backend/.env.example','backend/public/index.html','backend/server.js',
+                    'app/build/web/main.dart.js','app/build/web/assets/assets/mark.png','app/build/web/assets/assets/characters.png','app/build/web/assets/assets/animals.png','app/build/web/assets/assets/fuji.png', 'backend/public/brand.png','app/build/web/assets/fonts/notosansjp.ttf',
+                    'backend/data/N5.txt','backend/data/N1.txt','.dockerignore']:
+            assert key in z.namelist(), key
+        print(f'{output.name}: {len(paths)} files, {output.stat().st_size//1024} KiB, clean ZIP test')
+if __name__ == '__main__':
+    package()

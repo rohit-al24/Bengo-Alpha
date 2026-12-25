@@ -1,0 +1,70 @@
+At the café
+水|みず|water|தண்ணீர்
+お茶|おちゃ|tea|தேநீர்
+牛乳|ぎゅうにゅう|milk|பால்
+砂糖|さとう|sugar|சர்க்கரை
+塩|しお|salt|உப்பு
+ご飯|ごはん|cooked rice|சோறு
+パン|ぱん|bread|ரொட்டி
+卵|たまご|egg|முட்டை
+魚|さかな|fish|மீன்
+肉|にく|meat|இறைச்சி
+野菜|やさい|vegetables|காய்கறிகள்
+果物|くだもの|fruit|பழம்
+店|みせ|shop|கடை
+お金|おかね|money|பணம்
+円|えん|yen|யென்
+食べる|たべる|to eat|சாப்பிடு
+飲む|のむ|to drink|குடி
+買う|かう|to buy|வாங்கு
+安い|やすい|inexpensive|மலிவான
+高い|たかい|expensive or tall|விலை உயர்ந்த அல்லது உயரமான
+A day in town
+朝|あさ|morning|காலை
+昼|ひる|daytime|பகல்
+夜|よる|night|இரவு
+今日|きょう|today|இன்று
+明日|あした|tomorrow|நாளை
+昨日|きのう|yesterday|நேற்று
+駅|えき|station|ரயில் நிலையம்
+電車|でんしゃ|train|ரயில்
+車|くるま|car|கார்
+学校|がっこう|school|பள்ளி
+先生|せんせい|teacher|ஆசிரியர்
+学生|がくせい|student|மாணவர்
+友達|ともだち|friend|நண்பர்
+家|いえ|house|வீடு
+本|ほん|book|புத்தகம்
+読む|よむ|to read|படி
+書く|かく|to write|எழுது
+見る|みる|to see|பார்
+行く|いく|to go|செல்
+来る|くる|to come|வா
+Home and work
+旅行|りょこう|trip|பயணம்
+便利|べんり|convenient|வசதியான
+家族|かぞく|family|குடும்பம்
+働く|はたらく|to work|வேலை செய்
+問題|もんだい|problem|பிரச்சினை
+兄|あに|older brother|அண்ணன்
+姉|あね|older sister|அக்கா
+弟|おとうと|younger brother|தம்பி
+妹|いもうと|younger sister|தங்கை
+子供|こども|child|குழந்தை
+時間|じかん|time|நேரம்
+仕事|しごと|work|வேலை
+休む|やすむ|to rest|ஓய்வெடு
+電話|でんわ|telephone|தொலைபேசி
+話す|はなす|to speak|பேசு
+聞く|きく|to listen|கேள்
+名前|なまえ|name|பெயர்
+町|まち|town|நகரம்
+会社|かいしゃ|company|நிறுவனம்
+毎日|まいにち|every day|தினமும்
+#Grammar
+は…です|わたしはがくせいです|Introduce a topic with は and finish politely with です.|தலைப்பைக் குறிக்க は, மரியாதையாக முடிக்க です பயன்படுத்தவும்.|私は学生です。|I am a student.|நான் ஒரு மாணவர்.
+をください|みずをください|Request an item politely. Say を as お.|ஒரு பொருளை மரியாதையாகக் கேட்க உதவும். を என்பதை お என உச்சரிக்கவும்.|水をください。|Water, please.|தண்ணீர் கொடுங்கள்.
+で|みせでたべます|Mark the place where an action happens.|செயல் நடைபெறும் இடத்தைக் குறிக்கிறது.|店で食べます。|I eat at the shop.|கடையில் சாப்பிடுகிறேன்.
+に行く|がっこうにいきます|Mark the destination with に.|செல்லும் இடத்தைக் குறிக்க に பயன்படுகிறது.|学校に行きます。|I go to school.|பள்ளிக்குச் செல்கிறேன்.
+ませんか|おちゃをのみませんか|Invite someone to do something.|ஒருவரை அன்புடன் அழைக்கலாம்.|お茶を飲みませんか。|Would you like some tea?|தேநீர் குடிக்கலாமா?
+の|ともだちのほんです|Link a possessor to a noun.|உடைமையைக் குறிக்கிறது.|友達の本です。|It is my friend's book.|இது என் நண்பரின் புத்தகம்.

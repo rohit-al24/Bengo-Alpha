@@ -1,0 +1,15 @@
+**
+!backend/
+!backend/*.js
+!backend/package*.json
+!backend/data/
+!backend/data/**
+!backend/public/
+!backend/public/**
+!app/
+!app/build/
+!app/build/web/
+!app/build/web/**
+backend/.env
+backend/store/
+backend/node_modules/

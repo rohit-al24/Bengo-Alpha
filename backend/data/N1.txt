@@ -1,0 +1,26 @@
+Analysis and debate
+応募|おうぼ|application for a position|வேலைக்கு விண்ணப்பித்தல்
+資格|しかく|qualification|தகுதி
+勤務|きんむ|work duty|பணி
+上司|じょうし|supervisor|மேலதிகாரி
+政策|せいさく|policy|கொள்கை
+改革|かいかく|reform|சீர்திருத்தம்
+減少|げんしょう|decrease|குறைவு
+概念|がいねん|concept|கருத்தாக்கம்
+本質|ほんしつ|essence|சாராம்சம்
+根拠|こんきょ|basis for a claim|ஆதாரம்
+推測|すいそく|conjecture|ஊகம்
+仮説|かせつ|hypothesis|கருதுகோள்
+検証|けんしょう|verification|சரிபார்ப்பு
+論理|ろんり|logic|தர்க்கம்
+反論|はんろん|counterargument|எதிர்வாதம்
+前提|ぜんてい|premise|முன்நிபந்தனை
+厳密|げんみつ|rigorous|மிகத் துல்லியமான
+客観的|きゃっかんてき|objective|புறநிலையான
+主観的|しゅかんてき|subjective|அகநிலையான
+把握|はあく|grasp of a situation|நிலைமையைப் புரிதல்
+#Grammar
+を踏まえて|けっかをふまえてはんだんする|Base a decision on information already considered.|முடிவுகளைக் கருத்தில் கொண்டு தீர்மானித்தல்.|結果を踏まえて判断する。|Decide in light of the results.|முடிவுகளைக் கருத்தில் கொண்டு தீர்மானிப்போம்.
+にほかならない|これはどりょくのけっかにほかならない|Emphasize an exact identification.|காரணத்தை உறுதியாக வலியுறுத்துகிறது.|これは努力の結果にほかならない。|This is precisely the result of effort.|இது முயற்சியின் விளைவே.
+を余儀なくされる|へんこうをよぎなくされた|Be forced into an action by circumstances.|சூழ்நிலையால் ஒரு செயலைச் செய்ய வேண்டியிருத்தல்.|変更を余儀なくされた。|We were forced to make a change.|மாற்றம் செய்ய வேண்டிய கட்டாயம் ஏற்பட்டது.
+とはいえ|はるとはいえまださむい|Concede one fact before a contrasting point.|ஒரு உண்மையை ஏற்று மாறுபட்ட கருத்தைக் கூறுகிறது.|春とはいえまだ寒い。|Even though it is spring it is still cold.|வசந்த காலமாக இருந்தாலும் இன்னும் குளிராக உள்ளது.

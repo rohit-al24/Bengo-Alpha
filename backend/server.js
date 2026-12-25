@@ -1,0 +1,1538 @@
+import { PNG } from "pngjs";
+import { royale } from "./royale.js";
+import { stories } from "./stories.js";
+import express from "express";
+import { rateLimit } from "express-rate-limit";
+import helmet from "helmet";
+import cors from "cors";
+import { createHash, randomBytes, randomInt } from "node:crypto";
+import { mkdirSync, existsSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+import { z } from "zod";
+import { open, password, verify } from "./db.js";
+import { makeAI, keyStore, check, matches } from "./ai.js";
+
+const level = z.enum(["N5", "N4", "N3", "N2", "N1"]),
+  short = z.string().trim().min(1).max(60),
+  id = z.number().int().positive();
+const role = z.enum(["student", "editor", "admin"]),
+  lang = z.enum(["Both", "Tamil", "English"]);
+const profile = z.object({
+  name: short,
+  level,
+  target: level,
+  lang,
+  zone: short.optional(),
+  avatar: z.number().int().min(0).max(11).optional(),
+  photo: z
+    .string()
+    .max(150000)
+    .transform((value, ctx) => {
+      try {
+        const bytes = Buffer.from(value, "base64");
+        if (
+          bytes.readUInt32BE(16) === 160 &&
+          bytes.readUInt32BE(20) === 160 &&
+          bytes.toString("ascii", 12, 16) === "IHDR"
+        ) {
+          const img = PNG.sync.read(bytes);
+          if (img.width === 160 && img.height === 160)
+            return PNG.sync.write(img).toString("base64");
+        }
+      } catch {}
+      ctx.addIssue({ code: "custom", message: "Invalid portrait." });
+      return z.NEVER;
+    })
+    .nullish(),
+});
+const credentials = z.object({
+  username: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_]{3,24}$/),
+  password: z.string().min(8).max(120),
+});
+const email = z.string().trim().max(254).email().toLowerCase();
+const content = z.object({
+  id: id.optional(),
+  level,
+  unit: short,
+  kind: z.enum(["word", "grammar"]),
+  jp: short,
+  kana: z.string().trim().min(1).max(200),
+  en: z.string().trim().min(1).max(500),
+  ta: z.string().trim().max(500),
+  example: z.string().max(300).default(""),
+  exampleEn: z.string().max(300).default(""),
+  exampleTa: z.string().max(300).default(""),
+  active: z.boolean().default(true),
+});
+const publicFields =
+  "id,username,name,role,active,level,target,lang,zone,xp,avatar";
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+const addDays = (date, n) =>
+  new Date(Date.parse(date) + 86400000 * n).toISOString().slice(0, 10);
+const json = JSON.stringify;
+function shuffle(a) {
+  a = [...a];
+  for (let i = a.length - 1; i > 0; i--) {
+    let j = randomInt(i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function questions(list, pool) {
+  return list.map((item) => {
+    const options = [item];
+    for (const y of shuffle(pool)) {
+      if (
+        y.kind !== item.kind ||
+        options.some(
+          (x) =>
+            x.id === y.id ||
+            x.jp === y.jp ||
+            x.en === y.en ||
+            (x.ta && x.ta === y.ta),
+        )
+      )
+        continue;
+      options.push(y);
+      if (options.length === 4) break;
+    }
+    check(
+      options.length > 1,
+      "Publish at least two distinct items of this kind to create a test.",
+    );
+    return { item, options: shuffle(options) };
+  });
+}
+function prompt(q, reverse = false) {
+  const { item: x, options } = q,
+    grammar = x.kind === "grammar";
+  if (reverse)
+    return {
+      en: x.en,
+      ta: x.ta,
+      reverse: true,
+      grammar,
+      options: options.map(({ id, jp, kana }) => ({ id, jp, kana })),
+    };
+  return {
+    jp: x.jp,
+    kana: x.kana,
+    grammar,
+    example: x.example,
+    options: options.map(({ id, en, ta }) => ({ id, en, ta })),
+  };
+}
+function validated(b) {
+  check(b.level >= b.target, "The goal must be your level or higher.");
+  if (b.zone)
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: b.zone });
+    } catch {
+      check(
+        false,
+        "Unknown time zone. Use Asia/Kolkata or another IANA time zone.",
+      );
+    }
+  return b;
+}
+
+export function createApp({
+  env = process.env,
+  path,
+  request,
+  now = () => Date.now(),
+} = {}) {
+  check(
+    env.APP_SECRET?.length >= 32,
+    "Set APP_SECRET to a persistent random secret of 32+ characters.",
+  );
+  const dir = resolve(env.DATA_DIR || "store");
+  if (!path) mkdirSync(dir, { recursive: true });
+  const { db, all, one, run } = open(path || resolve(dir, "bengo.sqlite"));
+  const app = express(),
+    vault = keyStore(env.APP_SECRET);
+  app.locals.db = db;
+  db.exec(`
+CREATE TABLE IF NOT EXISTS portraits(uid INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, ref TEXT UNIQUE, image TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CASCADE,uid INTEGER REFERENCES users(id) ON DELETE CASCADE, body TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(cid,uid));`);
+  function savePhoto(uid, photo) {
+    if (photo === null) run("DELETE FROM portraits WHERE uid=?", uid);
+    else if (photo)
+      run(
+        "INSERT OR REPLACE INTO portraits VALUES(?,?,?)",
+        uid,
+        randomBytes(16).toString("hex"),
+        photo,
+      );
+  }
+  if (!one("SELECT id FROM users WHERE role='admin'")) {
+    const u = credentials.parse({
+      username: env.ADMIN_USER || "admin",
+      password: env.ADMIN_PASSWORD,
+    });
+    check(
+      u.password.length >= 14,
+      "Set a strong ADMIN_PASSWORD of at least 14 characters on first boot.",
+    );
+    run(
+      "INSERT INTO users(username,hash,name,role) VALUES(?,?,?,'admin')",
+      u.username,
+      password(u.password),
+      "Administrator",
+    );
+  }
+  const config = () => {
+    const x = one("SELECT * FROM settings");
+    return {
+      model: x.model,
+      speech: x.speech,
+      key: vault.open(x.secret) || env.OPENAI_API_KEY || "",
+    };
+  };
+  const ai = makeAI(config, request);
+  // Only selected curriculum data goes to the model, never account identifiers or friend messages.
+  function lessonMemory(u) {
+    const pick = (kind, condition, order, n) =>
+      all(
+        "SELECT c.jp,c.kana,c.en,c.unit,c.kind FROM content c LEFT JOIN learning l ON l.cid=c.id AND l.uid=? WHERE c.active AND c.level=? AND c.kind=? AND " +
+          condition +
+          " ORDER BY " +
+          order +
+          " LIMIT ?",
+        u.id,
+        u.level,
+        kind,
+        n,
+      );
+    const byKind = (kind) => ({
+      review: pick(
+        kind,
+        "l.misses>0 AND l.stage<3",
+        "l.stage,l.misses DESC,l.due",
+        4,
+      ),
+      learned: pick(
+        kind,
+        "l.studied=1",
+        "coalesce(l.last,l.due) DESC,random()",
+        4,
+      ),
+      fresh: pick(kind, "l.cid IS NULL", "c.bank,random()", 2),
+    });
+    return { words: byKind("word"), grammar: byKind("grammar") };
+  }
+  function pastTitles(group) {
+    const titles = new Set();
+    for (const p of group) {
+      const recent = all(
+        "SELECT json_extract(r.data,'$.title') title FROM members m JOIN rooms r ON m.room=r.id WHERE m.uid=? AND m.joined=1 AND r.type='story' AND json_extract(r.data,'$.title') IS NOT NULL ORDER BY r.id DESC LIMIT 16",
+        p.uid,
+      );
+      for (const row of recent) titles.add(row.title);
+    }
+    return [...titles];
+  }
+  const day = (u) =>
+    new Intl.DateTimeFormat("sv-SE", { timeZone: u.zone }).format(
+      new Date(now()),
+    );
+  const user = (uid) =>
+    one(
+      "SELECT " +
+        publicFields +
+        ",(SELECT ref FROM portraits WHERE uid=users.id) portrait FROM users WHERE id=?",
+      uid,
+    );
+  const connected = (a, b) =>
+    one(
+      "SELECT 1 FROM friends WHERE state='accepted' AND ((sender=? AND receiver=?) OR (sender=? AND receiver=?))",
+      a,
+      b,
+      b,
+      a,
+    );
+  const words = (u) =>
+    all(
+      "SELECT * FROM content WHERE active AND kind='word' AND bank=0 AND level=? ORDER BY position,id",
+      u.level,
+    );
+  function credit(u, xp) {
+    run("UPDATE users SET xp=xp+? WHERE id=?", xp, u.id);
+  }
+  function revise(u, cid, ok, pass = false) {
+    const d = day(u);
+    const old = one("SELECT * FROM learning WHERE uid=? AND cid=?", u.id, cid);
+    const stage = ok
+      ? Math.min(5, (old?.stage || 0) + (old?.last === d ? 0 : 1))
+      : 0;
+    const due = addDays(d, [1, 1, 3, 7, 14, 30][stage]);
+    run(
+      "INSERT INTO learning(uid,cid,stage,due,misses,last,passed) VALUES(?,?,?,?,?,?,?) ON CONFLICT(uid,cid) DO UPDATE SET stage=excluded.stage,due=excluded.due,misses=excluded.misses,last=excluded.last,passed=excluded.passed",
+      u.id,
+      cid,
+      stage,
+      due,
+      (old?.misses || 0) + (ok ? 0 : 1),
+      d,
+      Number(old?.passed || pass),
+    );
+  }
+
+  const fields =
+    "SELECT c.*,l.due,l.stage,l.misses,coalesce(l.studied,0) studied FROM content c LEFT JOIN learning l ON l.cid=c.id AND l.uid=? WHERE c.active AND c.level=? ";
+  function cards(u, bank = 0, unit = null) {
+    return all(
+      fields +
+        "AND c.bank=? " +
+        (unit === null ? "" : "AND c.unit=? ") +
+        "ORDER BY c.position,c.id",
+      u.id,
+      u.level,
+      bank,
+      ...(unit === null ? [] : [unit]),
+    );
+  }
+  function setsFor(u, rows) {
+    const groups = new Map();
+    for (const x of rows) {
+      const k = json([x.level, x.kind, x.unit, x.bank]);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(x);
+    }
+    const attempts = new Map(
+      all(
+        "SELECT id,setKey,done,claimed FROM quizzes WHERE uid=? AND setKey IS NOT NULL",
+        u.id,
+      ).map((x) => [x.setKey, x]),
+    );
+    const sets = [];
+    for (const [group, items] of groups) {
+      for (let i = 0; i < items.length; i += 20) {
+        const batch = items.slice(i, i + 20),
+          first = batch[0];
+        const ids = batch.map((x) => x.id);
+        const key = sha(json([group, ids]));
+        const q = attempts.get(key);
+        const learned = batch.filter((x) => x.studied).length;
+        const status = q?.claimed
+          ? "claimed"
+          : q?.done
+            ? "claim"
+            : q
+              ? "resume"
+              : learned === batch.length
+                ? "test"
+                : "learn";
+        sets.push({
+          unit: first.unit,
+          title: first.unit + (items.length > 20 ? " · " + (1 + i / 20) : ""),
+          kind: first.kind,
+          bank: first.bank,
+          ids,
+          learned,
+          status,
+          key,
+        });
+      }
+    }
+    return sets;
+  }
+  const dueRows = (u, d) =>
+    all(
+      "SELECT c.*,l.due,l.stage,l.misses,l.studied FROM learning l JOIN content c ON c.id=l.cid WHERE l.uid=? AND l.due<=? AND c.active ORDER BY l.due ASC,l.misses DESC LIMIT 100",
+      u.id,
+      d,
+    );
+  function getSet(u, item) {
+    const row = one(
+      "SELECT * FROM content WHERE id=? AND active AND level=?",
+      item,
+      u.level,
+    );
+    check(row, "Set unavailable.");
+    const rows = cards(u, row.bank, row.unit);
+    const set = setsFor(u, rows).find((s) => s.ids.includes(item));
+    check(set, "Set unavailable.");
+    return { set, rows: rows.filter((x) => set.ids.includes(x.id)) };
+  }
+  const relay = stories({
+    db,
+    all,
+    one,
+    run,
+    now,
+    connected,
+    questions,
+    id,
+    atomic,
+    addDays,
+  });
+  const formatters = new Map();
+  function midnight(u, d) {
+    if (!formatters.has(u.zone))
+      formatters.set(
+        u.zone,
+        new Intl.DateTimeFormat("sv-SE", { timeZone: u.zone }),
+      );
+    const f = formatters.get(u.zone);
+    let low = Math.floor(now() / 1000),
+      high = low + 108000;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (f.format(new Date(mid * 1000)) === d) low = mid;
+      else high = mid;
+    }
+    return high * 1000;
+  }
+  function state(u) {
+    const d = day(u),
+      days = new Set(
+        all(
+          "SELECT day FROM test_days WHERE uid=? ORDER BY day DESC",
+          u.id,
+        ).map((x) => x.day),
+      );
+    let streak = 0,
+      start = days.has(d) ? d : addDays(d, -1);
+    while (days.has(addDays(start, -streak))) streak++;
+    const content = cards(u),
+      sets = setsFor(u, content);
+    const extra = all(
+      fields +
+        "AND c.bank=1 AND c.unit IN (SELECT DISTINCT w.unit FROM learning l JOIN content w ON w.id=l.cid WHERE l.uid=? AND w.bank=1 AND w.level=?) ORDER BY c.position,c.id",
+      u.id,
+      u.level,
+      u.id,
+      u.level,
+    );
+    const started = setsFor(u, extra).filter(
+      (x) => x.status !== "claimed" && x.learned,
+    );
+    const due = dueRows(u, d);
+    return {
+      incoming: incoming(u),
+      user: user(u.id),
+      victories: one("SELECT wins,streak FROM victories WHERE uid=?", u.id) || {
+        wins: 0,
+        streak: 0,
+      },
+      today: d,
+      protectedToday: days.has(d),
+      resetsAt: midnight(u, d),
+      serverTime: now(),
+      replay:
+        one(
+          "SELECT id,json_extract(items,'$[0].item.unit') title FROM quizzes WHERE uid=? AND mode='checkpoint' AND done=1 ORDER BY id DESC LIMIT 1",
+          u.id,
+        ) || null,
+      streak,
+      sets,
+      started,
+      due,
+      resume: sets.some((x) => x.status === "resume"),
+      ai: !!config().key,
+      content,
+      dailyDone: !!one(
+        "SELECT 1 FROM quizzes WHERE uid=? AND mode='daily' AND day=? AND done",
+        u.id,
+        d,
+      ),
+    };
+  }
+  function incoming(u) {
+    return one(
+      "SELECT count(*) n FROM friends f JOIN users s ON s.id=f.sender WHERE f.receiver=? AND f.state='pending' AND s.active",
+      u.id,
+    ).n;
+  }
+  function social(u) {
+    const people = all(
+      "SELECT u.id,u.name,u.level,CASE WHEN f.state='accepted' THEN u.xp END xp,u.username,u.avatar,(SELECT ref FROM portraits WHERE uid=u.id) portrait,f.state,f.sender FROM friends f JOIN users u ON u.id=CASE WHEN sender=? THEN receiver ELSE sender END WHERE (sender=? OR receiver=?) AND u.active AND state!='blocked' ORDER BY xp DESC,u.name COLLATE NOCASE,u.id",
+      u.id,
+      u.id,
+      u.id,
+    );
+    const rooms = all(
+      "SELECT r.id,r.scene,r.type,r.state,r.owner,m.joined FROM rooms r JOIN members m ON m.room=r.id WHERE m.uid=? AND r.state!='closed' ORDER BY r.state='done',r.id DESC LIMIT 25",
+      u.id,
+    );
+    return {
+      incoming: incoming(u),
+      stories: relay.feed(u, people),
+      people,
+      rooms,
+    };
+  }
+  function member(u, rid, allowInvite = false) {
+    const r = one(
+      "SELECT r.*,m.joined,m.seat FROM rooms r JOIN members m ON r.id=m.room WHERE r.id=? AND m.uid=?",
+      rid,
+      u.id,
+    );
+    check(r && (allowInvite || r.joined), "Room unavailable.", 403);
+    return r;
+  }
+  const seats = (rid) =>
+    all(
+      "SELECT m.uid,m.joined,m.seat,u.name,u.username,u.level,u.avatar,(SELECT ref FROM portraits WHERE uid=u.id) portrait FROM members m JOIN users u ON u.id=m.uid WHERE m.room=? ORDER BY m.seat",
+      rid,
+    );
+  const battle = royale({
+    all,
+    one,
+    run,
+    now,
+    atomic,
+    shuffle,
+    user,
+    credit,
+    revise,
+  });
+  app.locals.advanceRoyales = battle.sweep;
+  function room(u, rid) {
+    const r = member(u, rid),
+      data = JSON.parse(r.data),
+      people = seats(rid);
+    const view = {
+      id: rid,
+      owner: r.owner,
+      scene: r.scene,
+      type: r.type,
+      state: r.state,
+      turn: r.turn,
+      seat: r.seat,
+      people,
+    };
+    if (r.type === "royale") return battle.view(r, view, u.id);
+    if (!["playing", "done"].includes(r.state)) return view;
+    if (r.type === "story") {
+      const current = data.lines[r.turn];
+      return {
+        ...view,
+        title: data.title,
+        roles: data.roles,
+        total: data.lines.length,
+        history: data.lines.slice(0, r.turn),
+        speaker: current?.speaker,
+        current:
+          current?.speaker === r.seat
+            ? { jp: current.jp, kana: current.kana }
+            : null,
+      };
+    }
+    const answers = all("SELECT * FROM answers WHERE room=?", rid);
+    const q = data.items[r.turn];
+    return {
+      ...view,
+      total: data.items.length,
+      people: people.map((p) => ({
+        ...p,
+        score:
+          answers.filter((a) => a.uid === p.uid && a.correct && a.turn < r.turn)
+            .length * 100,
+      })),
+      question: q ? prompt(q) : null,
+      locked: answers.some((a) => a.uid === u.id && a.turn === r.turn),
+      history: data.items.slice(0, r.turn).map(({ item }, i) => ({
+        ...item,
+        correct:
+          answers.find((a) => a.uid === u.id && a.turn === i)?.correct === 1,
+      })),
+    };
+  }
+  function quizView(q) {
+    const items = JSON.parse(q.items),
+      answers = JSON.parse(q.answers);
+    return {
+      id: q.id,
+      mode: q.mode,
+      setTitle: q.setKey ? items[0].item.unit : null,
+      reward:
+        q.setKey && q.done ? 10 + answers.filter((a) => a.correct).length : 0,
+      claimed: !!q.claimed,
+      total: items.length,
+      index: answers.length,
+      question: items[answers.length]
+        ? prompt(
+            items[answers.length],
+            (q.mode === "retry" &&
+              items[answers.length].item.kind !== "grammar") ||
+              (["arcade", "review", "checkpoint", "daily", "retest"].includes(
+                q.mode,
+              ) &&
+                answers.length % 2 === 1),
+          )
+        : null,
+      answers,
+    };
+  }
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          "script-src": ["'self'", "'wasm-unsafe-eval'"],
+          "connect-src": ["'self'", "blob:"],
+          "img-src": ["'self'", "blob:", "data:"],
+          "worker-src": ["'self'", "blob:"],
+        },
+      },
+    }),
+  );
+  if (env.WEB_ORIGIN) app.use(cors({ origin: env.WEB_ORIGIN }));
+  app.use(express.static(fileURLToPath(new URL("./public/", import.meta.url))));
+  const web = env.WEB_DIR || "../app/build/web";
+  if (existsSync(web)) app.use("/learn", express.static(web));
+  app.get("/favicon.ico", (_, res) => res.status(204).end());
+  app.get("/health", (_, res) => res.json({ ok: true }));
+  app.use("/api", express.json({ limit: "1200kb" }), (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+  });
+  const route = (method, url, fn) =>
+    app[method]("/api/" + url, async (req, res) =>
+      res.json(await fn(req.user, req.body || {}, req)),
+    );
+  const post = (url, fn) => route("post", url, fn),
+    get = (url, fn) => route("get", url, fn);
+  app.use(
+    ["/api/login", "/api/register"],
+    rateLimit({
+      windowMs: 60000,
+      limit: 35,
+      message: { error: "Too many sign-in attempts." },
+    }),
+  );
+  function session(u) {
+    const token = randomBytes(32).toString("hex");
+    run("DELETE FROM sessions WHERE expires<?", now());
+    run(
+      "INSERT INTO sessions VALUES(?,?,?)",
+      sha(token),
+      u.id,
+      now() + 86400000 * 14,
+    );
+    return { user: user(u.id), token };
+  }
+  post("register", (_, body) => {
+    const c = credentials
+        .extend({ email, confirmPassword: z.string().max(120) })
+        .parse({
+          ...body,
+          username: body.username ?? "sora_" + randomBytes(4).toString("hex"),
+        }),
+      b = validated(profile.parse(body));
+    check(c.password === c.confirmPassword, "Passwords must match.");
+    check(
+      !one(
+        "SELECT 1 FROM users WHERE username=? OR email=?",
+        c.username,
+        c.email,
+      ),
+      "Email or username already in use.",
+      409,
+    );
+    const result = run(
+      "INSERT INTO users(username,hash,name,level,target,lang,zone,email,avatar) VALUES(?,?,?,?,?,?,?,?,?)",
+      c.username,
+      password(c.password),
+      b.name,
+      b.level,
+      b.target,
+      b.lang,
+      b.zone || "Asia/Kolkata",
+      c.email,
+      b.avatar ?? 0,
+    );
+    savePhoto(result.lastInsertRowid, b.photo);
+    return session(user(result.lastInsertRowid));
+  });
+  post("login", (_, body) => {
+    const b = credentials
+        .extend({ username: z.union([credentials.shape.username, email]) })
+        .parse({ ...body, username: body.email ?? body.username }),
+      u = b.username.includes("@")
+        ? one("SELECT * FROM users WHERE email=?", b.username)
+        : one(
+            "SELECT * FROM users WHERE username=? AND email IS NULL",
+            b.username,
+          );
+    check(
+      u?.active && verify(b.password, u.hash),
+      "Check your email and password.",
+      401,
+    );
+    return session(u);
+  });
+  app.use("/api", (req, res, next) => {
+    const token = sha(
+      (req.headers.authorization || "").replace(/^Bearer /, ""),
+    );
+    const s = one(
+      "SELECT uid FROM sessions WHERE token=? AND expires>?",
+      token,
+      now(),
+    );
+    const u = s && user(s.uid);
+    check(u?.active, "Please sign in again.", 401);
+    req.user = u;
+    req.token = token;
+    next();
+  });
+  post("logout", (_, b, r) => {
+    run("DELETE FROM sessions WHERE token=?", r.token);
+    return { ok: true };
+  });
+  get("me", (u) => state(u));
+  post("profile", (u, body) => {
+    const b = validated(profile.parse(body));
+    run(
+      "UPDATE users SET name=?,level=?,target=?,lang=?,zone=?,avatar=? WHERE id=?",
+      b.name,
+      b.level,
+      b.target,
+      b.lang,
+      b.zone || u.zone,
+      b.avatar ?? u.avatar,
+      u.id,
+    );
+    savePhoto(u.id, b.photo);
+    return state(user(u.id));
+  });
+
+  get("bank", (u, b, r) => {
+    const rows = all(
+      "SELECT c.id,c.level,c.kind,c.bank,c.unit,c.jp,c.kana,c.en,c.ta,l.studied FROM content c LEFT JOIN learning l ON l.cid=c.id AND l.uid=? WHERE c.active=1 AND c.bank=1 AND c.level=? ORDER BY c.position,c.id",
+      u.id,
+      u.level,
+    );
+    const query = String(r.query.q || "")
+      .trim()
+      .toLowerCase();
+    const page = Math.max(0, Number.parseInt(r.query.page) || 0);
+    const hits = new Map(
+      rows
+        .filter(
+          (x) =>
+            !query ||
+            [x.jp, x.kana, x.en, x.ta].some((s) =>
+              s.toLowerCase().includes(query),
+            ),
+        )
+        .map((x) => [x.id, x.jp]),
+    );
+    const list = setsFor(u, rows).filter((s) =>
+      s.ids.some((id) => hits.has(id)),
+    );
+    return {
+      total: rows.length,
+      count: list.length,
+      page,
+      sets: list.slice(page * 12, page * 12 + 12).map((s) => ({
+        ...s,
+        preview: s.ids
+          .filter((id) => hits.has(id))
+          .slice(0, 3)
+          .map((id) => hits.get(id))
+          .join("  "),
+      })),
+    };
+  });
+
+  get("portrait/:ref", (u, b, r) => {
+    const row = one(
+      "SELECT uid,image FROM portraits JOIN users ON users.id=portraits.uid WHERE ref=? AND users.active",
+      r.params.ref,
+    );
+    check(
+      row &&
+        (row.uid === u.id ||
+          connected(u.id, row.uid) ||
+          one(
+            "SELECT 1 FROM members a JOIN members b ON a.room=b.room JOIN rooms r ON r.id=a.room WHERE a.uid=? AND b.uid=? AND a.joined AND b.joined AND r.state!='closed' AND NOT EXISTS (SELECT 1 FROM friends WHERE state='blocked' AND ((sender=a.uid AND receiver=b.uid) OR (sender=b.uid AND receiver=a.uid)))",
+            u.id,
+            row.uid,
+          )),
+      "Portrait unavailable.",
+      403,
+    );
+    return { image: row.image };
+  });
+  function notes(uid, cid) {
+    const mine = one(
+      "SELECT body,shared FROM hints WHERE cid=? AND uid=?",
+      cid,
+      uid,
+    );
+    const friends = all(
+      `SELECT u.id,u.name,u.username,u.avatar,p.ref portrait,h.body FROM hints h JOIN users u ON u.id=h.uid LEFT JOIN portraits p ON p.uid=u.id
+ WHERE h.cid=? AND h.shared AND u.active AND EXISTS (SELECT 1 FROM friends f WHERE f.state='accepted' AND ((f.sender=u.id AND f.receiver=?) OR (f.receiver=u.id AND f.sender=?))) ORDER BY u.name,u.id`,
+      cid,
+      uid,
+      uid,
+    );
+    return { mine: mine ?? null, friends };
+  }
+  get("set/:id", (u, b, r) => {
+    const result = getSet(u, id.parse(Number(r.params.id)));
+    for (const x of result.rows)
+      if (x.kind === "word") x.notes = notes(u.id, x.id);
+    return result;
+  });
+  get("hint/:id", (u, b, r) => notes(u.id, id.parse(Number(r.params.id))));
+  post("hint", (u, b) => {
+    const x = z
+      .object({
+        cid: id,
+        body: z.string().trim().max(240),
+        shared: z.boolean().default(false),
+      })
+      .parse(b);
+    check(
+      one(
+        "SELECT 1 FROM content WHERE id=? AND kind='word' AND active AND level=?",
+        x.cid,
+        u.level,
+      ),
+      "Choose a word in your level.",
+    );
+    if (x.body)
+      run(
+        "INSERT OR REPLACE INTO hints(cid,uid,body,shared) VALUES(?,?,?,?)",
+        x.cid,
+        u.id,
+        x.body,
+        +x.shared,
+      );
+    else run("DELETE FROM hints WHERE cid=? AND uid=?", x.cid, u.id);
+    return notes(u.id, x.cid);
+  });
+
+  post("learn", (u, b) => {
+    const c = one(
+      "SELECT * FROM content WHERE id=? AND active AND level=?",
+      id.parse(b.id),
+      u.level,
+    );
+    check(c, "Lesson unavailable.");
+    const learned = run(
+      "INSERT INTO learning(uid,cid,due,studied) VALUES(?,?,?,1) ON CONFLICT(uid,cid) DO UPDATE SET studied=1 WHERE studied=0",
+      u.id,
+      c.id,
+      addDays(day(u), 1),
+    );
+    if (learned.changes) credit(u, 2);
+    return state(u);
+  });
+  post("quiz", (u, b) => {
+    const mode = z
+        .enum(["daily", "checkpoint", "review", "arcade", "retry", "retest"])
+        .parse(b.mode),
+      d = day(u);
+    let batch,
+      setKey = null;
+    if (mode === "checkpoint") {
+      const selected = b.item
+        ? id.parse(b.item)
+        : setsFor(u, cards(u)).find((x) =>
+            ["resume", "test", "claim"].includes(x.status),
+          )?.ids[0];
+      check(selected, "Complete a whole set first.");
+      const { set, rows } = getSet(u, selected);
+      check(
+        set.learned === rows.length,
+        "Finish learning every card in this set first.",
+      );
+      setKey = set.key;
+      const existing = one(
+        "SELECT * FROM quizzes WHERE uid=? AND setKey=?",
+        u.id,
+        setKey,
+      );
+      if (existing) return quizView(existing);
+      batch = shuffle(rows);
+    } else {
+      const existing = one(
+        "SELECT * FROM quizzes WHERE uid=? AND day=? AND mode=? AND (done=0 OR mode='daily') AND json_extract(items,'$[0].item.level')=? ORDER BY id DESC LIMIT 1",
+        u.id,
+        d,
+        mode,
+        u.level,
+      );
+      if (existing && mode !== "retry" && mode !== "retest")
+        return quizView(existing);
+      if (mode === "retest") {
+        const old = one(
+          "SELECT items FROM quizzes WHERE uid=? AND id=? AND mode='checkpoint' AND done=1",
+          u.id,
+          id.parse(b.quiz),
+        );
+        check(old, "Complete the original set test first.");
+        const saved = JSON.parse(old.items);
+        const pending = one(
+          "SELECT * FROM quizzes WHERE uid=? AND mode='retest' AND done=0 AND json_extract(items,'$[0].item.id') IN (SELECT json_extract(value,'$.item.id') FROM json_each(?)) ORDER BY id DESC LIMIT 1",
+          u.id,
+          old.items,
+        );
+        if (pending) return quizView(pending);
+        batch = shuffle(
+          saved.map((x) =>
+            one("SELECT * FROM content WHERE id=? AND active", x.item.id),
+          ),
+        );
+        check(
+          batch.every(Boolean),
+          "A teacher has changed this set. Choose another set.",
+        );
+      }
+      if (mode === "review") batch = dueRows(u, d).slice(0, 12);
+      if (mode === "retry") {
+        const prev = one(
+          "SELECT * FROM quizzes WHERE id=? AND uid=? AND done=1",
+          id.parse(b.quiz),
+          u.id,
+        );
+        check(prev, "Complete the quiz first.");
+        batch = shuffle(
+          JSON.parse(prev.answers)
+            .filter((x) => !x.correct)
+            .map((x) => x.item),
+        );
+      }
+      if (mode === "daily") {
+        const rows = cards(u),
+          seen = new Set();
+        batch = [
+          ...dueRows(u, d).filter((x) => x.level === u.level),
+          ...shuffle(rows.filter((x) => x.studied)),
+          ...shuffle(rows.filter((x) => x.kind === "word")),
+        ]
+          .filter((x) => !seen.has(x.id) && seen.add(x.id))
+          .slice(0, 5);
+      }
+      if (mode === "arcade") batch = shuffle(words(u)).slice(0, 10);
+    }
+    check(batch.length, "No words due right now.");
+    const pools = new Map();
+    const items = batch.map((x) => {
+      const key = json([x.level, x.kind, x.bank ? x.unit : null]);
+      if (!pools.has(key)) {
+        const pool = all(
+          "SELECT * FROM content WHERE active AND level=? AND kind=? AND (bank=0 OR unit=?) ORDER BY position,id",
+          x.level,
+          x.kind,
+          x.unit,
+        );
+        pools.set(key, pool);
+      }
+      return questions([x], pools.get(key))[0];
+    });
+    const result = run(
+      "INSERT INTO quizzes(uid,mode,day,items,setKey) VALUES(?,?,?,?,?)",
+      u.id,
+      mode,
+      d,
+      json(items),
+      setKey,
+    );
+    return quizView(
+      one("SELECT * FROM quizzes WHERE id=?", result.lastInsertRowid),
+    );
+  });
+  function atomic(fn) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const value = fn();
+      db.exec("COMMIT");
+      return value;
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  post("claim", (u, b) =>
+    atomic(() => {
+      const q = one(
+        "SELECT * FROM quizzes WHERE id=? AND uid=? AND done AND setKey IS NOT NULL",
+        id.parse(b.id),
+        u.id,
+      );
+      check(q, "Complete your set test before claiming XP.", 409);
+      const reward = quizView(q).reward;
+      const changed = run(
+        "UPDATE quizzes SET claimed=1 WHERE id=? AND claimed=0",
+        q.id,
+      ).changes;
+      if (changed) credit(u, reward);
+      return { added: changed ? reward : 0, xp: user(u.id).xp, claimed: true };
+    }),
+  );
+  post("answer", (u, b) =>
+    atomic(() => {
+      const q = one(
+        "SELECT * FROM quizzes WHERE id=? AND uid=?",
+        id.parse(b.id),
+        u.id,
+      );
+      check(q, "Missing quiz.");
+      const items = JSON.parse(q.items),
+        answers = JSON.parse(q.answers);
+      if (q.done || answers.length !== b.index) return quizView(q);
+      const { item, options } = items[answers.length];
+      check(
+        options.some((x) => x.id === b.choice),
+        "Invalid answer.",
+      );
+      const correct = item.id === b.choice;
+      answers.push({ item, correct });
+      const done = answers.length === items.length;
+      run(
+        "UPDATE quizzes SET answers=?,done=? WHERE id=?",
+        json(answers),
+        Number(done),
+        q.id,
+      );
+      if (q.mode !== "arcade" || !correct)
+        revise(u, item.id, correct, q.mode === "checkpoint");
+      if (done) {
+        if (q.mode === "checkpoint" || q.mode === "retest")
+          run("INSERT OR IGNORE INTO test_days VALUES(?,?)", u.id, day(u));
+        else if (q.mode !== "retry") credit(u, 10);
+      }
+      return quizView(one("SELECT * FROM quizzes WHERE id=?", q.id));
+    }),
+  );
+  get("player/:uid", (u, b, r) => {
+    const uid = id.parse(Number(r.params.uid));
+    const p = user(uid);
+    const pair = one(
+      "SELECT state FROM friends WHERE (sender=? AND receiver=?) OR (sender=? AND receiver=?)",
+      u.id,
+      uid,
+      uid,
+      u.id,
+    );
+    const roomMate = one(
+      "SELECT 1 FROM members a JOIN members b ON a.room=b.room JOIN rooms r ON r.id=a.room WHERE a.uid=? AND b.uid=? AND a.joined=1 AND b.joined=1 AND r.state!='closed'",
+      u.id,
+      uid,
+    );
+    check(
+      p?.active &&
+        pair?.state !== "blocked" &&
+        (uid === u.id || pair || roomMate),
+      "Player unavailable.",
+      403,
+    );
+    const { name, username, avatar, level } = p;
+    const card = { name, username, avatar, level };
+    if (uid !== u.id && pair?.state !== "accepted" && !roomMate) return card;
+    const { n } = one(
+      "SELECT count(*) n FROM learning WHERE uid=? AND studied=1",
+      uid,
+    );
+    if (p.portrait) card.portrait = p.portrait;
+    const stats = one("SELECT wins,streak FROM victories WHERE uid=?", uid);
+    return {
+      ...card,
+      target: p.target,
+      xp: p.xp,
+      learned: n,
+      wins: stats?.wins || 0,
+      streak: stats?.streak || 0,
+    };
+  });
+  get("incoming", (u) => ({ count: incoming(u) }));
+  get("social", (u) => social(u));
+  post("story/post", (u, b) => relay.postWord(u, b));
+  post("story/view", (u, b) => relay.open(u, b));
+  post("story/answer", (u, b) => relay.open(u, b, true));
+  get("story/results", (u) => relay.reports(u));
+  post("friends", (u, b) => {
+    const f = one(
+      "SELECT id FROM users WHERE username=? AND active",
+      short.parse(b.username),
+    );
+    check(f && f.id !== u.id, "Enter another active username.");
+    const pair = one(
+      "SELECT * FROM friends WHERE (sender=? AND receiver=?) OR (sender=? AND receiver=?)",
+      f.id,
+      u.id,
+      u.id,
+      f.id,
+    );
+    if (b.action === "request") {
+      check(!pair, "Request unavailable or already sent.");
+      run("INSERT INTO friends VALUES(?,?,'pending')", u.id, f.id);
+    } else if (b.action === "accept") {
+      check(
+        pair?.sender === f.id && pair.state === "pending",
+        "Invitation unavailable.",
+      );
+      run(
+        "UPDATE friends SET state='accepted' WHERE sender=? AND receiver=?",
+        f.id,
+        u.id,
+      );
+    } else {
+      check(
+        pair &&
+          pair.state !== "blocked" &&
+          ["remove", "block"].includes(b.action),
+        "Request unavailable.",
+      );
+      run(
+        "DELETE FROM friends WHERE sender=? AND receiver=?",
+        pair.sender,
+        pair.receiver,
+      );
+      if (b.action === "block")
+        run("INSERT INTO friends VALUES(?,?,'blocked')", u.id, f.id);
+      run(
+        "UPDATE rooms SET state='closed' WHERE id IN (SELECT a.room FROM members a JOIN members b ON a.room=b.room WHERE a.uid=? AND b.uid=?)",
+        u.id,
+        f.id,
+      );
+    }
+    return social(u);
+  });
+  post("chat", (u, b) => {
+    const f = id.parse(b.uid);
+    check(connected(u.id, f), "Only accepted friends can chat.", 403);
+    if (b.body)
+      run(
+        "INSERT INTO messages(sender,receiver,body) VALUES(?,?,?)",
+        u.id,
+        f,
+        z.string().trim().min(1).max(800).parse(b.body),
+      );
+    return {
+      messages: all(
+        "SELECT * FROM messages WHERE (sender=? AND receiver=?) OR (sender=? AND receiver=?) ORDER BY id DESC LIMIT 100",
+        u.id,
+        f,
+        f,
+        u.id,
+      ).reverse(),
+    };
+  });
+  post("rooms", (u, b) => {
+    const type = z.enum(["story", "match", "royale"]).parse(b.type);
+    const ids = z
+      .array(id)
+      .min(1)
+      .max(type === "match" ? 1 : type === "royale" ? 7 : 3)
+      .parse(b.friends);
+    check(
+      ids.every((x) => connected(u.id, x) && user(x).active) &&
+        new Set(ids).size === ids.length,
+      "Invite different accepted friends.",
+    );
+    const rid = run(
+      "INSERT INTO rooms(owner,type,scene,created) VALUES(?,?,?,?)",
+      u.id,
+      type,
+      type === "story"
+        ? "Surprise story"
+        : type === "royale"
+          ? "Battle Royale"
+          : "Vocabulary duel",
+      now(),
+    ).lastInsertRowid;
+    [u.id, ...ids].forEach((x, i) =>
+      run("INSERT INTO members VALUES(?,?,?,?)", rid, x, Number(!i), i),
+    );
+    return room(u, rid);
+  });
+  get("rooms/:id", (u, b, r) => room(u, Number(r.params.id)));
+  post("join", (u, b) => {
+    const r = member(u, id.parse(b.id), true);
+    check(r.state === "waiting", "Room no longer waiting.");
+    run("UPDATE members SET joined=1 WHERE room=? AND uid=?", r.id, u.id);
+    return room(u, r.id);
+  });
+  post("battle-levels", (u, b) => {
+    const r = member(u, id.parse(b.id));
+    battle.configure(r, seats(r.id), u.id, b.levels);
+    return room(u, r.id);
+  });
+  post("battle", (u, b) => {
+    const r = member(u, id.parse(b.id));
+    battle.move(r, u.id, b);
+    return room(u, r.id);
+  });
+  post("dismiss", (u, b) => {
+    const r = member(u, id.parse(b.id));
+    check(
+      r.owner === u.id &&
+        r.type === "royale" &&
+        r.state === "waiting" &&
+        seats(r.id).length > 2,
+      "Cannot remove this invitation.",
+    );
+    check(
+      run(
+        "DELETE FROM members WHERE room=? AND uid=? AND joined=0",
+        r.id,
+        id.parse(b.uid),
+      ).changes,
+      "Player already joined.",
+    );
+    return room(u, r.id);
+  });
+  post("leave", (u, b) => {
+    const r = member(u, id.parse(b.id), true);
+    if (r.type === "royale") {
+      check(
+        r.state === "waiting",
+        "Started battles continue until the end.",
+        409,
+      );
+      if (r.owner !== u.id && seats(r.id).length > 2) {
+        run("DELETE FROM members WHERE room=? AND uid=?", r.id, u.id);
+        return social(u);
+      }
+    }
+    run("UPDATE rooms SET state='closed' WHERE id=?", r.id);
+    return social(u);
+  });
+  app.use(
+    ["/api/start", "/api/read", "/api/tutor", "/api/admin/test"],
+    rateLimit({
+      keyGenerator: (req) => String(req.user.id),
+      windowMs: 3600000,
+      limit: 100,
+      message: { error: "Hourly practice limit reached." },
+    }),
+  );
+  post("start", async (u, b) => {
+    const r = member(u, id.parse(b.id)),
+      group = seats(r.id);
+    check(
+      r.owner === u.id && r.state === "waiting" && group.every((p) => p.joined),
+      "The host can start when everyone has joined.",
+      409,
+    );
+    if (r.type === "royale") {
+      check(
+        group.length >= 2 && group.length <= 8,
+        "Invite at least one friend.",
+      );
+      battle.start(r, group, b);
+      return room(u, r.id);
+    }
+    const easiest = group
+      .map((x) => x.level)
+      .sort()
+      .at(-1);
+    const pool = words({ level: easiest });
+    check(pool.length >= 4, "Add more lessons to this level.");
+    run("UPDATE rooms SET state='generating' WHERE id=?", r.id);
+    try {
+      const isStory = r.type === "story";
+      const scene = isStory
+        ? {
+            avoidTitles: pastTitles(group),
+            seed: randomBytes(6).toString("hex"),
+            practice: shuffle(
+              group.flatMap((p) => {
+                const m = lessonMemory({ id: p.uid, level: p.level });
+                return [m.words, m.grammar].flatMap((x) =>
+                  [...x.review.slice(0, 2), ...x.learned.slice(0, 2)].map(
+                    (i) => i.jp,
+                  ),
+                );
+              }),
+            ),
+          }
+        : null;
+      const data =
+        r.type === "match"
+          ? { items: questions(shuffle(pool).slice(0, 5), pool) }
+          : await ai.story(
+              scene,
+              group.map((x) => x.level),
+              shuffle(pool)
+                .slice(0, 20)
+                .map((x) => x.jp),
+            );
+      if (isStory) {
+        const normalized = (t) =>
+          t
+            .normalize("NFKC")
+            .toLowerCase()
+            .replace(/[^\p{L}\p{N}]/gu, "");
+        check(
+          normalized(data.title) &&
+            !pastTitles(group).some(
+              (t) => normalized(t) === normalized(data.title),
+            ),
+          "That story was already played. Generate again for a different adventure.",
+          502,
+        );
+      }
+      check(
+        run(
+          "UPDATE rooms SET data=?,scene=?,state='playing' WHERE id=? AND state='generating'",
+          json(data),
+          isStory ? data.title : r.scene,
+          r.id,
+        ).changes,
+        "Room closed.",
+        409,
+      );
+      return room(u, r.id);
+    } catch (e) {
+      run(
+        "UPDATE rooms SET state='waiting' WHERE id=? AND state='generating'",
+        r.id,
+      );
+      throw e;
+    }
+  });
+  run("UPDATE rooms SET state='waiting' WHERE state='generating'");
+  function advance(r, done) {
+    check(
+      run(
+        "UPDATE rooms SET turn=turn+1,state=? WHERE id=? AND state='playing' AND turn=?",
+        done ? "done" : "playing",
+        r.id,
+        r.turn,
+      ).changes,
+      "Turn already completed.",
+      409,
+    );
+    if (done) for (const p of seats(r.id)) credit(user(p.uid), 15);
+  }
+  post("read", async (u, b) => {
+    const r = member(u, id.parse(b.id)),
+      data = JSON.parse(r.data);
+    check(
+      r.type === "story" &&
+        r.state === "playing" &&
+        r.turn === b.turn &&
+        data.lines[r.turn].speaker === r.seat,
+      "Wait for your turn.",
+      409,
+    );
+    const heard = await ai.hear(z.string().parse(b.audio));
+    const ok = matches(heard, data.lines[r.turn]);
+    if (ok) advance(r, r.turn + 1 === data.lines.length);
+    return { ok, heard, room: room(u, r.id) };
+  });
+  post("move", (u, b) => {
+    const r = member(u, id.parse(b.id));
+    check(
+      r.type === "match" && r.state === "playing" && r.turn === b.turn,
+      "Round has changed.",
+      409,
+    );
+    const { items } = JSON.parse(r.data),
+      q = items[r.turn];
+    check(
+      q.options.some((x) => x.id === b.choice),
+      "Invalid choice.",
+    );
+    const correct = b.choice === q.item.id;
+    if (
+      run(
+        "INSERT OR IGNORE INTO answers VALUES(?,?,?,?)",
+        r.id,
+        r.turn,
+        u.id,
+        Number(correct),
+      ).changes &&
+      !correct
+    )
+      revise(u, q.item.id, false);
+    if (
+      one(
+        "SELECT count(*) n FROM answers WHERE room=? AND turn=?",
+        r.id,
+        r.turn,
+      ).n === seats(r.id).length
+    )
+      advance(r, r.turn + 1 === items.length);
+    return room(u, r.id);
+  });
+  post("tutor", async (u, b) => {
+    const input = b.audio
+      ? await ai.hear(z.string().parse(b.audio))
+      : z.string().trim().min(1).max(600).parse(b.text);
+    check(input, "I could not hear you. Please try again.");
+    const focus = b.focus
+      ? one(
+          "SELECT jp,kana,en,ta,example,kind FROM content WHERE active AND id=?",
+          id.parse(b.focus),
+        )
+      : undefined;
+    const history = z
+      .array(z.string().max(600))
+      .max(8)
+      .parse(b.history || []);
+    return {
+      input,
+      reply: await ai.tutor(
+        { level: u.level, lang: u.lang, lessons: lessonMemory(u) },
+        focus,
+        history,
+        input,
+      ),
+    };
+  });
+  app.use("/api/admin", (req, res, next) => {
+    check(
+      ["editor", "admin"].includes(req.user.role),
+      "Staff account required.",
+      403,
+    );
+    check(
+      req.user.role === "admin" || ["/overview", "/content"].includes(req.path),
+      "Admin only.",
+      403,
+    );
+    next();
+  });
+  get("admin/overview", (u) => {
+    const admin = u.role === "admin",
+      c = config();
+    return {
+      user: u,
+      content: all("SELECT * FROM content ORDER BY bank,position,id"),
+      users: admin ? all("SELECT " + publicFields + " FROM users") : [],
+      rooms: admin
+        ? all(
+            "SELECT id,type,scene,state,turn,created FROM rooms ORDER BY id DESC LIMIT 100",
+          )
+        : [],
+      ai: admin
+        ? { configured: !!c.key, model: c.model, speech: c.speech }
+        : null,
+    };
+  });
+  post("admin/content", (u, b) => {
+    const c = content.parse(b);
+    check(
+      c.ta || (c.id && one("SELECT bank FROM content WHERE id=?", c.id)?.bank),
+      "Enter a Tamil meaning.",
+    );
+    const values = [
+      c.level,
+      c.unit,
+      c.kind,
+      c.jp,
+      c.kana,
+      c.en,
+      c.ta,
+      c.example,
+      c.exampleEn,
+      c.exampleTa,
+      Number(c.active),
+    ];
+    if (c.id)
+      run(
+        "UPDATE content SET level=?,unit=?,kind=?,jp=?,kana=?,en=?,ta=?,example=?,exampleEn=?,exampleTa=?,active=? WHERE id=?",
+        ...values,
+        c.id,
+      );
+    else
+      run(
+        "INSERT INTO content(level,unit,kind,jp,kana,en,ta,example,exampleEn,exampleTa,active) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        ...values,
+      );
+    return { ok: true };
+  });
+  post("admin/user", (u, b) => {
+    const p = validated(
+      profile.extend({ id, role, active: z.boolean() }).parse(b),
+    );
+    check(
+      user(p.id) && (p.id !== u.id || (p.role === "admin" && p.active)),
+      "Keep your own administrator account active.",
+    );
+    run(
+      "UPDATE users SET role=?,name=?,level=?,target=?,lang=?,zone=?,active=? WHERE id=?",
+      p.role,
+      p.name,
+      p.level,
+      p.target,
+      p.lang,
+      p.zone || "Asia/Kolkata",
+      Number(p.active),
+      p.id,
+    );
+    if (!p.active) {
+      run("DELETE FROM sessions WHERE uid=?", p.id);
+      run(
+        "UPDATE rooms SET state='closed' WHERE id IN (SELECT room FROM members WHERE uid=?)",
+        p.id,
+      );
+    }
+    return { ok: true };
+  });
+  post("admin/settings", (u, b) => {
+    const s = z
+      .object({
+        key: z.string().trim().max(500).optional(),
+        clear: z.boolean().optional(),
+        model: short,
+        speech: short,
+      })
+      .parse(b);
+    run("UPDATE settings SET model=?,speech=?", s.model, s.speech);
+    if (s.key || s.clear)
+      run("UPDATE settings SET secret=?", s.clear ? "" : vault.seal(s.key));
+    return { ok: true };
+  });
+  post("admin/test", async () => ({
+    reply: await ai.tutor(
+      { level: "N5", lang: "Both" },
+      null,
+      [],
+      "Ask me how to order water.",
+    ),
+  }));
+  app.use((req, res) => res.status(404).json({ error: "Route not found." }));
+  app.use((err, req, res, next) => {
+    const invalid = err instanceof z.ZodError;
+    const status = invalid ? 400 : err.status || 500;
+    if (status === 500) console.error(err.code || err.name);
+    res.status(status).json({
+      error: invalid
+        ? "Check " +
+          (err.issues[0]?.path.join(".") || "fields") +
+          ": " +
+          err.issues[0]?.message
+        : status === 500
+          ? "Unable to complete request."
+          : err.type
+            ? "Check request format."
+            : err.message,
+    });
+  });
+  return app;
+}
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0")
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = "1";
+  const port = Number(process.env.PORT || 8080),
+    host = process.env.HOST || "127.0.0.1";
+  const app = createApp();
+  setInterval(() => {
+    try {
+      app.locals.advanceRoyales();
+    } catch (e) {
+      console.error("Royale timer", e.code || e.name);
+    }
+  }, 500).unref();
+  app.listen(port, host, () =>
+    console.log("BenGo Studio http://" + host + ":" + port),
+  );
+}

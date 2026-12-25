@@ -1,0 +1,49 @@
+Campus to career
+到着|とうちゃく|arrival|வருகை
+履歴書|りれきしょ|résumé|சுயவிவரக் குறிப்பு
+能力|のうりょく|ability|திறன்
+給料|きゅうりょう|salary|சம்பளம்
+残業|ざんぎょう|overtime work|கூடுதல் நேர வேலை
+職場|しょくば|workplace|பணியிடம்
+同僚|どうりょう|colleague|சக ஊழியர்
+報告|ほうこく|report|அறிக்கை
+担当|たんとう|being in charge|பொறுப்பு வகித்தல்
+提出|ていしゅつ|submission|சமர்ப்பிப்பு
+任せる|まかせる|to entrust|ஒப்படை
+判断|はんだん|judgment|தீர்மானம்
+賛成|さんせい|agreement|ஆதரவு
+結果|けっか|result|விளைவு
+影響|えいきょう|influence|தாக்கம்
+方法|ほうほう|method|முறை
+解決|かいけつ|solution|தீர்வு
+条件|じょうけん|condition|நிபந்தனை
+目的|もくてき|purpose|நோக்கம்
+目標|もくひょう|target|இலக்கு
+Opinions and decisions
+不安|ふあん|anxiety|கவலை
+満足|まんぞく|satisfaction|திருப்தி
+成功|せいこう|success|வெற்றி
+確かめる|たしかめる|to verify|உறுதிப்படுத்து
+制度|せいど|system|அமைப்பு முறை
+需要|じゅよう|demand|தேவை
+供給|きょうきゅう|supply|வழங்கல்
+資源|しげん|resources|வளங்கள்
+環境|かんきょう|environment|சுற்றுச்சூழல்
+汚染|おせん|pollution|மாசுபாடு
+調査|ちょうさ|survey|ஆய்வு
+傾向|けいこう|trend|போக்கு
+増加|ぞうか|increase|அதிகரிப்பு
+拡大|かくだい|expansion|விரிவாக்கம்
+維持|いじ|maintenance|பராமரிப்பு
+改善|かいぜん|improvement|மேம்பாடு
+解釈|かいしゃく|interpretation|பொருள் விளக்கம்
+主張|しゅちょう|assertion|வலியுறுத்தல்
+見解|けんかい|viewpoint|கண்ணோட்டம்
+考慮|こうりょ|consideration|பரிசீலனை
+#Grammar
+ようになった|よめるようになりました|Express a change in ability.|திறனில் ஏற்பட்ட மாற்றத்தைக் குறிக்கிறது.|読めるようになりました。|I can read it now.|இப்போது என்னால் படிக்க முடிகிறது.
+ことにする|おうぼすることにしました|A decision you made yourself.|நீங்களே எடுத்த முடிவு.|応募することにしました。|I decided to apply.|விண்ணப்பிக்க முடிவு செய்தேன்.
+ばかりだ|ついたばかりです|After a past verb this means something just happened.|கடந்த கால வினைக்குப் பின் வந்தால் இப்போதுதான் நடந்தது எனப் பொருள்.|着いたばかりです。|I just arrived.|இப்போதுதான் வந்தேன்.
+によると|よほうによるとあめです|Introduce a source of information.|தகவலின் ஆதாரத்தைக் குறிப்பிடுகிறது.|予報によると雨です。|According to the forecast it will rain.|முன்னறிவிப்பின்படி மழை பெய்யும்.
+うちに|あかるいうちにかえろう|Act before a condition changes.|நிலை மாறும் முன் செயலைச் செய்யலாம்.|明るいうちに帰ろう。|Let's return while it is light.|வெளிச்சம் இருக்கும்போதே திரும்புவோம்.
+わけではない|きらいなわけではない|Partially deny a conclusion.|ஒரு முடிவை முழுமையாக ஏற்க மறுப்பது.|嫌いなわけではない。|It is not that I dislike it.|எனக்குப் பிடிக்கவில்லை என்று அர்த்தமில்லை.

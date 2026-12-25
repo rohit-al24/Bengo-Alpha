@@ -1,0 +1,70 @@
+Weekend travel
+予定|よてい|plan|திட்டம்
+予約|よやく|reservation|முன்பதிவு
+出発|しゅっぱつ|departure|புறப்பாடு
+空港|くうこう|airport|விமான நிலையம்
+港|みなと|harbour|துறைமுகம்
+旅館|りょかん|Japanese inn|ஜப்பானிய விடுதி
+景色|けしき|scenery|இயற்கைக் காட்சி
+案内|あんない|guidance|வழிகாட்டுதல்
+運転|うんてん|driving|வாகனம் ஓட்டுதல்
+乗り換える|のりかえる|to transfer trains|ரயில் மாறு
+間に合う|まにあう|to be on time|நேரத்திற்குள் சென்று சேர்
+遅れる|おくれる|to be late|தாமதமாகு
+迎える|むかえる|to welcome|வரவேற்க
+泊まる|とまる|to stay overnight|இரவு தங்கு
+急ぐ|いそぐ|to hurry|விரைந்து செல்
+探す|さがす|to search|தேடு
+必要|ひつよう|necessary|அவசியமான
+交通|こうつう|transportation|போக்குவரத்து
+安全|あんぜん|safety|பாதுகாப்பு
+危険|きけん|danger|ஆபத்து
+Everyday connections
+親|おや|parent|பெற்றோர்
+息子|むすこ|son|மகன்
+娘|むすめ|daughter|மகள்
+赤ちゃん|あかちゃん|baby|குழந்தை
+先輩|せんぱい|senior colleague|மூத்த சக ஊழியர்
+約束|やくそく|promise|வாக்குறுதி
+連絡|れんらく|contact|தொடர்பு
+相談|そうだん|consultation|ஆலோசனை
+返事|へんじ|reply|பதில்
+招待|しょうたい|invitation|அழைப்பு
+手伝う|てつだう|to help|உதவு
+紹介する|しょうかいする|to introduce|அறிமுகப்படுத்து
+伝える|つたえる|to convey|தெரிவி
+笑う|わらう|to laugh|சிரி
+泣く|なく|to cry|அழு
+怒る|おこる|to get angry|கோபப்படு
+優しい|やさしい|kind|அன்பான
+寂しい|さびしい|lonely|தனிமையான
+趣味|しゅみ|hobby|பொழுதுபோக்கு
+将来|しょうらい|future|எதிர்காலம்
+Ideas and society
+経験|けいけん|experience|அனுபவம்
+会議|かいぎ|meeting|கூட்டம்
+意見|いけん|opinion|கருத்து
+反対|はんたい|opposition|எதிர்ப்பு
+理由|りゆう|reason|காரணம்
+失敗|しっぱい|failure|தோல்வி
+選ぶ|えらぶ|to choose|தேர்ந்தெடு
+比べる|くらべる|to compare|ஒப்பிடு
+経済|けいざい|economy|பொருளாதாரம்
+貿易|ぼうえき|trade|வர்த்தகம்
+教育|きょういく|education|கல்வி
+計画|けいかく|plan of action|செயல் திட்டம்
+研究|けんきゅう|research|ஆராய்ச்சி
+技術|ぎじゅつ|technology|தொழில்நுட்பம்
+試験|しけん|examination|தேர்வு
+決める|きめる|to decide|முடிவு செய்
+考える|かんがえる|to think|சிந்தி
+説明|せつめい|explanation|விளக்கம்
+社会|しゃかい|society|சமூகம்
+文化|ぶんか|culture|பண்பாடு
+#Grammar
+つもりだ|きょうとにいくつもりです|Add to a dictionary-form verb to express intention.|செய்யும் எண்ணத்தைக் குறிக்கிறது.|京都に行くつもりです。|I plan to go to Kyoto.|கியோட்டோ செல்ல எண்ணியுள்ளேன்.
+たことがある|にほんにいったことがあります|Describe a past experience.|முந்தைய அனுபவத்தைக் கூறலாம்.|日本に行ったことがあります。|I have been to Japan.|நான் ஜப்பானுக்குச் சென்றிருக்கிறேன்.
+ながら|あるきながらはなします|Two actions by the same person at once.|ஒரே நேரத்தில் இரண்டு செயல்கள்.|歩きながら話します。|I talk while walking.|நடந்துகொண்டே பேசுகிறேன்.
+てみる|たべてみます|Try doing something.|செய்து பார்க்க முயல்வது.|食べてみます。|I will try eating it.|சாப்பிட்டுப் பார்க்கிறேன்.
+かもしれない|おくれるかもしれません|Express a possibility.|ஒரு சாத்தியத்தைக் கூறலாம்.|遅れるかもしれません。|I might be late.|நான் தாமதமாக வரலாம்.
+ので|あめなのでやすみます|Give a reason. Use なので after a noun.|காரணம் சொல்லப் பயன்படுகிறது.|雨なので休みます。|I will take a break because it is raining.|மழை என்பதால் ஓய்வெடுக்கிறேன்.

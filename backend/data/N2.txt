@@ -1,0 +1,26 @@
+Reports and projects
+後輩|こうはい|junior colleague|இளைய சக ஊழியர்
+面接|めんせつ|interview|நேர்காணல்
+資料|しりょう|reference materials|ஆதாரப் பொருட்கள்
+締め切り|しめきり|deadline|கடைசி நாள்
+対策|たいさく|countermeasure|தடுப்பு நடவடிக்கை
+統計|とうけい|statistics|புள்ளிவிவரம்
+縮小|しゅくしょう|reduction in scale|அளவு சுருக்கம்
+妥当|だとう|appropriate|பொருத்தமான
+矛盾|むじゅん|contradiction|முரண்பாடு
+曖昧|あいまい|ambiguous|தெளிவற்ற
+応用|おうよう|practical application|நடைமுறைப் பயன்பாடு
+解説|かいせつ|commentary|விளக்கவுரை
+基準|きじゅん|standard|தரநிலை
+作成|さくせい|preparation of a document|ஆவணம் தயாரித்தல்
+執筆|しっぴつ|writing for publication|வெளியீட்டுக்காக எழுதுதல்
+調整|ちょうせい|adjustment|சீரமைப்பு
+能率|のうりつ|efficiency|செயல்திறன்
+編集|へんしゅう|editing|தொகுத்தல்
+例外|れいがい|exception|விதிவிலக்கு
+回答|かいとう|response to a question|கேள்விக்கான பதில்
+#Grammar
+に伴って|じんこうのぞうかにともなってじゅようがのびた|Link changes that occur together.|இரு மாற்றங்களின் தொடர்பைக் காட்டுகிறது.|人口の増加に伴って需要が伸びた。|Demand grew as the population rose.|மக்கள்தொகை உயர்ந்ததுடன் தேவையும் வளர்ந்தது.
+に限らず|にほんにかぎらずせかいでにんきだ|Extend beyond a single category.|ஒரு வகையைத் தாண்டியும் பொருந்துவது.|日本に限らず世界で人気だ。|It is popular in Japan and worldwide.|ஜப்பானிலும் உலகம் முழுவதும் பிரபலமானது.
+ざるを得ない|けいかくをかえざるをえない|Have no choice but to act.|வேறு வழியின்றிச் செய்வது.|計画を変えざるを得ない。|We have to change the plan.|திட்டத்தை மாற்றியே ஆக வேண்டும்.
+に対して|いけんにたいしてこたえた|Direct a response towards something.|எதற்குப் பதில் அளிக்கப்படுகிறது என்பதைக் காட்டுகிறது.|意見に対して答えた。|I responded to the opinion.|கருத்துக்குப் பதில் அளித்தேன்.

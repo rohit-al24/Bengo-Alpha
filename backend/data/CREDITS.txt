@@ -1,0 +1,18 @@
+BenGo vocabulary dataset • CC BY-SA 4.0
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Adapted from OpenJLPT contributors, https://github.com/evanclan/OpenJLPT
+See https://github.com/evanclan/OpenJLPT/blob/main/NOTICE.md
+Level estimates and vocabulary glosses include Jonathan Waller's JLPT lists
+https://www.tanos.co.uk/jlpt/ (CC BY). OpenJLPT also draws on JMdict,
+KANJIDIC2 and Tatoeba. No Tatoeba example sentences were imported.
+Some Tamil glosses come from orme https://github.com/orme-jp/jlpt-kanji
+and are machine translations requiring teacher review.
+JMdict and KANJIDIC2 are the property of the Electronic Dictionary
+Research and Development Group and used in conformance with its licence
+https://www.edrdg.org/edrdg/licence.html
+
+BenGo selected short glosses, normalized variants, matched Tamil readings
+and meanings, regrouped lessons and added supplemental vocabulary.
+The vocabulary data and its adaptations are shared under CC BY-SA 4.0.
+No endorsement by the contributors or JLPT is implied.
