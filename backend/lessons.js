@@ -92,12 +92,18 @@ export function curriculum({ db, all, one, run, atomic, shuffle }) {
       run("INSERT INTO flags VALUES ('lessons1')");
     });
   function path(u) {
-    const rows = all(
-      `SELECT s.*,c.id cid,c.bank,coalesce(l.studied,0) studied
+    // Keep one sequence per subject across the whole inclusive JLPT range.
+    const groups = all(
+      `SELECT s.id lesson,s.ordinal number,s.kind,s.level,s.title,
+      c.bank,coalesce(s.legacyKey,'lesson:'||s.id) key,
+      json_group_array(c.id ORDER BY c.position,c.id) ids,
+      sum(coalesce(l.studied,0)) learned
       FROM lessons s JOIN content c ON c.lesson=s.id AND c.active
       LEFT JOIN learning l ON l.cid=c.id AND l.uid=?
-      WHERE s.level=? ORDER BY s.kind DESC,s.ordinal,c.position,c.id`,
+      WHERE s.level BETWEEN ? AND ? GROUP BY s.id
+      ORDER BY s.kind DESC,s.level DESC,s.ordinal`,
       u.id,
+      u.target,
       u.level,
     );
     const attempts = new Map(
@@ -106,25 +112,9 @@ export function curriculum({ db, all, one, run, atomic, shuffle }) {
         u.id,
       ).map((q) => [q.setKey, q]),
     );
-    const groups = new Map(),
-      blocked = new Set();
-    for (const row of rows) {
-      if (!groups.has(row.id))
-        groups.set(row.id, {
-          lesson: row.id,
-          number: row.ordinal,
-          kind: row.kind,
-          title: row.title,
-          bank: row.bank,
-          ids: [],
-          learned: 0,
-          key: row.legacyKey || "lesson:" + row.id,
-        });
-      const g = groups.get(row.id);
-      g.ids.push(row.cid);
-      g.learned += row.studied;
-    }
-    for (const g of groups.values()) {
+    const blocked = new Set();
+    for (const g of groups) {
+      g.ids = JSON.parse(g.ids);
       const q = attempts.get(g.key);
       g.locked = blocked.has(g.kind) && !q;
       g.status = q?.claimed
@@ -138,7 +128,7 @@ export function curriculum({ db, all, one, run, atomic, shuffle }) {
               : "learn";
       if (!q?.done) blocked.add(g.kind);
     }
-    return [...groups.values()];
+    return groups;
   }
   function locate(u, id) {
     const set = path(u).find((s) => s.ids.includes(id));

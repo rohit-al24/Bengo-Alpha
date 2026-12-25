@@ -144,7 +144,7 @@ function prompt(q, reverse = false) {
   };
 }
 function validated(b) {
-  check(b.level >= b.target, "The goal must be your level or higher.");
+  if (b.level < b.target) [b.level, b.target] = [b.target, b.level];
   if (b.zone)
     try {
       new Intl.DateTimeFormat("en", { timeZone: b.zone });
@@ -355,7 +355,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       rows: all(
         fields + "AND c.lesson=? ORDER BY c.position,c.id",
         u.id,
-        u.level,
+        set.level,
         set.lesson,
       ),
     };
@@ -712,10 +712,15 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   });
 
   get("bank", (u, b, r) => {
+    const selectedLevel = level.parse(r.query.level ?? u.level);
+    check(
+      selectedLevel >= u.target && selectedLevel <= u.level,
+      "Level outside study plan.",
+    );
     const rows = all(
       "SELECT c.id,c.level,c.kind,c.bank,c.unit,c.jp,c.kana,c.en,c.ta,l.studied FROM content c LEFT JOIN learning l ON l.cid=c.id AND l.uid=? WHERE c.active=1 AND c.bank=1 AND c.level=? ORDER BY c.position,c.id",
       u.id,
-      u.level,
+      selectedLevel,
     );
     const query = String(r.query.q || "")
       .trim()
@@ -736,6 +741,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       .path(u)
       .filter((s) => s.ids.some((id) => hits.has(id)));
     return {
+      level: selectedLevel,
       total: rows.length,
       count: list.length,
       page,
@@ -801,8 +807,9 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       .parse(b);
     check(
       one(
-        "SELECT 1 FROM content WHERE id=? AND kind='word' AND active AND level=?",
+        "SELECT 1 FROM content WHERE id=? AND kind='word' AND active AND level BETWEEN ? AND ?",
         x.cid,
+        u.target,
         u.level,
       ),
       "Choose a word in your level.",
@@ -820,12 +827,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   });
 
   post("learn", (u, b) => {
-    const c = one(
-      "SELECT * FROM content WHERE id=? AND active AND level=?",
-      id.parse(b.id),
-      u.level,
-    );
-    check(c, "Lesson unavailable.");
+    const c = { id: id.parse(b.id) };
     lessons.locate(u, c.id);
     run(
       "INSERT INTO learning(uid,cid,due,studied) VALUES(?,?,?,1) ON CONFLICT(uid,cid) DO UPDATE SET studied=1 WHERE studied=0",
@@ -1502,7 +1504,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     check(input, "I could not hear you. Please try again.");
     const focus = b.focus
       ? one(
-          "SELECT jp,kana,en,ta,example,kind FROM content WHERE active AND id=?",
+          "SELECT jp,kana,en,ta,example,kind,level FROM content WHERE active AND id=?",
           id.parse(b.focus),
         )
       : undefined;
@@ -1513,7 +1515,11 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     return {
       input,
       reply: await ai.tutor(
-        { level: u.level, lang: u.lang, lessons: lessonMemory(u) },
+        {
+          level: focus?.level ?? u.level,
+          lang: u.lang,
+          lessons: lessonMemory({ ...u, level: focus?.level ?? u.level }),
+        },
         focus,
         history,
         input,

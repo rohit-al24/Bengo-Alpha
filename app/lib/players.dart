@@ -7,6 +7,8 @@ String pathName(Obj p) => p['target'] == null || p['level'] == p['target']
 extension Players on Hub {
   Widget courseSelector() {
     final single = !rangeMode;
+    final ordered = [level, target]
+      ..sort((a, b) => levels.indexOf(a).compareTo(levels.indexOf(b)));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -50,11 +52,12 @@ extension Players on Hub {
                 child: dropdown(
                   'From',
                   level,
-                  levels.take(4).toList(),
+                  levels,
                   (v) => update(() {
                     level = v;
-                    if (levels.indexOf(target) <= levels.indexOf(v)) {
-                      target = levels[levels.indexOf(v) + 1];
+                    if (target == v) {
+                      target = levels[(levels.indexOf(v) + 1).clamp(0, 4)];
+                      if (target == v) target = "N2";
                     }
                   }),
                 ),
@@ -64,7 +67,7 @@ extension Players on Hub {
                 child: dropdown(
                   'To',
                   target,
-                  levels.skip(levels.indexOf(level) + 1).toList(),
+                  levels.where((l) => l != level).toList(),
                   (v) => update(() => target = v),
                 ),
               ),
@@ -74,7 +77,7 @@ extension Players on Hub {
         sub(
           single
               ? 'Study $level only.'
-              : 'Start at $level. Battle levels unlock as you advance toward $target.',
+              : 'Your path runs from ${ordered.first} to ${ordered.last}.',
         ),
       ],
     );

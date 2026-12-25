@@ -1094,3 +1094,53 @@ test("Gemini and Claude discovery, generation and delegated WAV transcription", 
     await post("tutor", { audio: bytes.toString("base64") }).expect(200);
   }
 });
+
+test("Continuous tracks normalize endpoints and open the next tier independently", async (t) => {
+  const { reg, call } = suite(t),
+    a = await reg("climber");
+  const state = await call(a, "profile", {
+    ...profile,
+    level: "N4",
+    target: "N5",
+  });
+  assert.equal(state.user.level, "N5");
+  assert.equal(state.user.target, "N4");
+  for (const kind of ["word", "grammar", "kanji"]) {
+    const list = state.path.filter((x) => x.kind === kind);
+    assert.deepEqual([...new Set(list.map((s) => s.level))], ["N5", "N4"]);
+    assert.equal(list[0].locked, false);
+    assert(list.slice(1).every((x) => x.locked));
+  }
+  const grammar = state.path.filter((x) => x.kind === "grammar");
+  const dest = grammar.find((x) => x.level === "N4").ids[0];
+  await call(a, "set/" + dest, undefined, 403);
+  for (const lesson of grammar.filter((x) => x.level === "N5")) {
+    let q = await call(a, "quiz", { mode: "checkpoint", item: lesson.ids[0] });
+    while (q.question)
+      q = await call(a, "answer", {
+        id: q.id,
+        index: q.index,
+        choice: q.question.options[0].id,
+      });
+  }
+  const rows = (await call(a, "set/" + dest)).rows;
+  assert(rows.length && rows.every((c) => c.level === "N4"));
+  const advanced = await call(a, "learn", { id: dest });
+  assert.equal(advanced.user.level, "N5");
+  assert(
+    advanced.path
+      .filter((x) => x.kind !== "grammar" && x.level === "N4")
+      .every((x) => x.locked),
+  );
+  assert.equal(
+    (await call(a, "quiz", { mode: "checkpoint", item: dest })).total,
+    rows.length,
+  );
+  const single = await call(a, "profile", {
+    ...profile,
+    level: "N4",
+    target: "N4",
+  });
+  assert(single.path.every((x) => x.level === "N4"));
+  assert.equal(single.path.find((x) => x.kind === "grammar").status, "resume");
+});

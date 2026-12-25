@@ -7,6 +7,67 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 Future<bool> reachable() async => true;
 void main() {
+  testWidgets("Path and selected subject recenter the next test", (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await tester.pumpWidget(const BenGo(probe: reachable));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    final h = tester.state<Hub>(find.byType(Home));
+    h.update(() {
+      h.data = {
+        'user': {'id': 1, 'level': 'N5', 'target': 'N4', 'avatar': 0},
+        'streak': 0,
+        'incoming': 0,
+        'path': [
+          for (int i = 0; i < 14; i++)
+            <String, dynamic>{
+              'kind': 'grammar',
+              'level': i < 8 ? 'N5' : 'N4',
+              'number': i % 8 + 1,
+              'title': 'Patterns',
+              'lesson': i + 1,
+              'locked': i > 8,
+              'status': i < 8
+                  ? 'claimed'
+                  : i == 8
+                  ? 'resume'
+                  : 'learn',
+              'learned': 0,
+              'ids': [i + 1],
+            },
+        ],
+      };
+      h.page = 'Path';
+      h.track = 'grammar';
+    });
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final scroll = tester
+        .widget<ListView>(
+          find.descendant(
+            of: find.byType(LessonTrail),
+            matching: find.byType(ListView),
+          ),
+        )
+        .controller!;
+    final start = scroll.offset;
+    expect(start, greaterThan(1500));
+    for (final label in ['Path', 'Grammar']) {
+      scroll.jumpTo(0);
+      await tester.pump();
+      await tester.tap(find.text(label));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(scroll.offset, closeTo(start, 1));
+      expect(find.text('Resume'), findsOneWidget);
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets("Offline startup can retry without losing the login screen", (
     tester,
   ) async {

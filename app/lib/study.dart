@@ -43,10 +43,14 @@ extension Study on Hub {
     revealed = kind == 'grammar';
     go("Cards");
   });
-  void bankPage(int index, {bool clear = false}) => run(() async {
+  void bankPage(
+    int index, {
+    bool clear = false,
+    String? forLevel,
+  }) => run(() async {
     if (clear) bankSearch.clear();
     bank = await api(
-      'bank?page=$index&q=${Uri.encodeQueryComponent(bankSearch.text)}',
+      "bank?page=$index&level=${forLevel ?? (clear ? me['level'] : bank['level']) ?? me['level']}&q=${Uri.encodeQueryComponent(bankSearch.text)}",
     );
     go("Bank");
   });
@@ -82,7 +86,7 @@ extension Study on Hub {
   List<Widget> bankScreen() {
     final int index = bank['page'], count = bank['count'];
     return [
-      title("${me['level']} word bank"),
+      title("${bank['level']} word bank"),
       sub("${bank['total']} extra words • Up to 20 per test"),
       gap(),
       sub(
@@ -99,7 +103,7 @@ extension Study on Hub {
           ),
           IconButton(
             tooltip: 'Clear',
-            onPressed: () => bankPage(0, clear: true),
+            onPressed: () => bankPage(0, clear: true, forLevel: bank['level']),
             icon: const Icon(Icons.clear),
           ),
         ],
@@ -179,7 +183,9 @@ extension Study on Hub {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              label("${me['level']}  •  ${current?['title'] ?? 'Practice'}"),
+              label(
+                "${current?['level'] ?? me['level']}  •  ${current?['title'] ?? 'Practice'}",
+              ),
               gap(6),
               title(
                 checked != null

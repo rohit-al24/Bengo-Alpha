@@ -341,6 +341,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
   }
 
   bool offline = false;
+  int pathVisit = 0;
   String track = "word";
   int? newlyOpened;
   Future<void> restore() async {
@@ -532,6 +533,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
   }
 
   void tab(String p) {
+    if (p == 'Path') pathVisit++;
     if (p == 'Yuki') {
       focus = 0;
       parent = page;
@@ -932,7 +934,10 @@ class Hub extends State<Home> with WidgetsBindingObserver {
                           child: page == 'Path'
                               ? LessonTrail(
                                   this,
-                                  key: ValueKey([track, me['level']].join()),
+                                  visit: pathVisit,
+                                  key: ValueKey(
+                                    [track, me['level'], me['target']].join(),
+                                  ),
                                 )
                               : ListView(
                                   padding: EdgeInsets.fromLTRB(

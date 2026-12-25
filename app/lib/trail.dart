@@ -91,7 +91,8 @@ class ServiceUnavailable extends StatelessWidget {
 }
 
 class LessonTrail extends StatefulWidget {
-  const LessonTrail(this.h, {super.key});
+  const LessonTrail(this.h, {super.key, required this.visit});
+  final int visit;
   final Hub h;
   @override
   State<LessonTrail> createState() => _LessonTrailState();
@@ -111,16 +112,53 @@ class _LessonTrailState extends State<LessonTrail> {
     final list = lessons;
     opened = h.newlyOpened;
     h.newlyOpened = null;
-    var current = list.indexWhere((s) => s['lesson'] == opened);
-    if (current < 0) {
-      current = list.indexWhere(
-        (s) => !s['locked'] && s['status'] != 'claimed',
-      );
-    }
-    if (current < 0) current = list.length - 1;
     scroll = ScrollController(
-      initialScrollOffset: math.max(0, current * extent - 18),
+      keepScrollOffset: false,
+      initialScrollOffset: math.max(0, (currentIndex(list) - 3) * extent),
     );
+    travel();
+  }
+
+  int currentIndex(List<Obj> list) {
+    final current = list.indexWhere(
+      (s) => s['locked'] != true && s['status'] != 'claimed',
+    );
+    return current < 0 ? list.length - 1 : current;
+  }
+
+  @override
+  void didUpdateWidget(LessonTrail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visit != widget.visit) travel();
+  }
+
+  void travel() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scroll.hasClients) return;
+      final list = lessons;
+      final i = currentIndex(list);
+      if (i < 0) return;
+      final pos = scroll.position;
+      final test = list[i]['status'] != 'learn';
+      // The reversed list measures offsets from the bottom of each lesson.
+      final target =
+          (16 + i * extent + (test ? 190 : 105) - pos.viewportDimension * .5)
+              .clamp(0.0, pos.maxScrollExtent)
+              .toDouble();
+      if (MediaQuery.disableAnimationsOf(context)) {
+        scroll.jumpTo(target);
+        return;
+      }
+      final delta = target - scroll.offset;
+      if (delta.abs() > extent * 4) {
+        scroll.jumpTo(target - delta.sign * extent * 4);
+      }
+      scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 790),
+        curve: Curves.easeInOutCubic,
+      );
+    });
   }
 
   @override
@@ -131,7 +169,8 @@ class _LessonTrailState extends State<LessonTrail> {
 
   @override
   Widget build(BuildContext context) {
-    final list = lessons, level = h.me['level'];
+    final list = lessons;
+    final current = currentIndex(list);
     final count = list
         .where((x) => ['claimed', 'claim'].contains(x['status']))
         .length;
@@ -144,12 +183,25 @@ class _LessonTrailState extends State<LessonTrail> {
             Row(
               children: [
                 Expanded(
-                  child: txt('$level  ·  My path', 18, ink, FontWeight.w900),
+                  child: FittedBox(
+                    alignment: Alignment.centerLeft,
+                    fit: BoxFit.scaleDown,
+                    child: txt(
+                      '${pathName(h.me)}  ·  My path',
+                      18,
+                      ink,
+                      FontWeight.w900,
+                    ),
+                  ),
                 ),
                 pill('$count / ${list.length}'),
                 if (h.track == 'word')
                   IconButton(
-                    onPressed: () => h.bankPage(0, clear: true),
+                    onPressed: () => h.bankPage(
+                      0,
+                      clear: true,
+                      forLevel: current < 0 ? null : list[current]["level"],
+                    ),
                     icon: const Icon(Icons.search_rounded),
                     tooltip: 'Search word bank',
                   ),
@@ -191,7 +243,13 @@ class _LessonTrailState extends State<LessonTrail> {
                       selected: h.track == entry.key,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(14),
-                        onTap: () => h.update(() => h.track = entry.key),
+                        onTap: () {
+                          if (h.track == entry.key) {
+                            travel();
+                          } else {
+                            h.update(() => h.track = entry.key);
+                          }
+                        },
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 200),
                           height: 44,
@@ -251,25 +309,10 @@ class _LessonTrailState extends State<LessonTrail> {
                           gap(6),
                           Center(
                             child: txt(
-                              '$level · ${count == list.length ? "Complete" : "Summit"}',
+                              '$goal · ${count == list.length ? "Complete" : "Summit"}',
                               19,
                             ),
                           ),
-                          if (level != goal && count == list.length) ...[
-                            gap(),
-                            action(
-                              'Continue to ${levels[levels.indexOf(level) + 1]}',
-                              Icons.arrow_upward_rounded,
-                              () => h.run(() async {
-                                await h.api('profile', {
-                                  ...h.me,
-                                  'level': levels[levels.indexOf(level) + 1],
-                                });
-                                await h.refresh();
-                                h.go('Path');
-                              }),
-                            ),
-                          ],
                         ]),
                       ),
                     ),
@@ -284,6 +327,10 @@ class _LessonTrailState extends State<LessonTrail> {
                     final w = box.maxWidth, dir = i.isEven ? 1.0 : -1.0;
                     final dx = w * .205 * dir;
                     Widget node(bool test) {
+                      final active =
+                          i == current &&
+                          !done &&
+                          (test == (s['status'] != 'learn'));
                       final completed = test
                           ? done
                           : s['learned'] == s['ids'].length;
@@ -308,13 +355,14 @@ class _LessonTrailState extends State<LessonTrail> {
                         width: 108,
                         child: Semantics(
                           button: true,
-                          label: 'Lesson ${s["number"]} $text',
+                          label: '${s["level"]} Lesson ${s["number"]} $text',
+                          selected: active,
                           excludeSemantics: true,
                           child: GestureDetector(
                             onTap: () {
                               if (locked) {
                                 h.toast(
-                                  'Finish lesson ${list[i - 1]["number"]} first',
+                                  'Finish ${list[current]["level"]} lesson ${list[current]["number"]} first',
                                 );
                                 return;
                               }
@@ -344,6 +392,12 @@ class _LessonTrailState extends State<LessonTrail> {
                                       ],
                                     ),
                                     boxShadow: [
+                                      if (active)
+                                        const BoxShadow(
+                                          color: Color(0x65ffbd28),
+                                          spreadRadius: 7,
+                                          blurRadius: 5,
+                                        ),
                                       BoxShadow(
                                         color: Color.lerp(
                                           shade,
@@ -414,14 +468,19 @@ class _LessonTrailState extends State<LessonTrail> {
                                   vertical: 6,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: fresh ? butter : Colors.white,
+                                  color: fresh || i == current
+                                      ? butter
+                                      : i > 0 &&
+                                            list[i - 1]["level"] != s["level"]
+                                      ? mint
+                                      : Colors.white,
                                   borderRadius: BorderRadius.circular(18),
                                   boxShadow: depth,
                                 ),
                                 child: FittedBox(
                                   fit: BoxFit.scaleDown,
                                   child: txt(
-                                    'Lesson ${s["number"]}  ·  ${s["title"]}',
+                                    '${s["level"]}  ·  Lesson ${s["number"]}  ·  ${s["title"]}',
                                     14,
                                     ink,
                                     FontWeight.w800,
