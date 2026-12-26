@@ -31,6 +31,7 @@ part 'voyage.dart';
 part 'arcade.dart';
 part 'awards.dart';
 part 'guides.dart';
+part 'membership.dart';
 
 typedef Obj = Map<String, dynamic>;
 Obj decodeApiResponse(int status, List<int> bytes) {
@@ -532,9 +533,33 @@ class Hub extends State<Home> with WidgetsBindingObserver {
           });
         }
       }
-      if (++pollTick % 4 == 0) {
+      final expiry = data['membership']?['expires'];
+      final expired =
+          expiry != null &&
+          DateTime.now().millisecondsSinceEpoch + serverOffset >= expiry;
+      if (expired && activeFeature != null) {
+        go('Membership');
+        return;
+      }
+      if (++pollTick % 4 == 0 || expired) {
         final pending = await api('incoming');
-        if (stamp == revision && mounted) await receiveNotifications(pending);
+        if (stamp == revision && mounted) {
+          final fresh = pending['membership'];
+          if (fresh != null &&
+              jsonEncode(fresh) != jsonEncode(data['membership'])) {
+            final changed =
+                data['membership']?['id'] != fresh['id'] ||
+                data['membership']?['features']?['yuki'] !=
+                    fresh['features']['yuki'];
+            update(() => data['membership'] = fresh);
+            final feature = activeFeature;
+            if (feature != null && needsPack(feature)) return;
+            if (changed && page != 'Membership' && page != 'Choose pack') {
+              await refresh();
+            }
+          }
+          if (stamp == revision && mounted) await receiveNotifications(pending);
+        }
       }
       if (page == 'Room' && !['done', 'closed'].contains(room['state'])) {
         final r = await api("rooms/${room['id']}");
@@ -575,7 +600,37 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  String roomFeature(String type) => type == 'story'
+      ? 'story'
+      : type == 'royale'
+      ? 'battle'
+      : 'arcade';
+  String? get activeFeature => switch (page) {
+    'Yuki' || 'Tutor' => 'yuki',
+    'Scene' => 'scenes',
+    'Pairs' => 'arcade',
+    'Quiz' when quiz['mode'] == 'arcade' => 'arcade',
+    'Room' => roomFeature(room['type']),
+    'Create' => roomFeature(rtype),
+    _ => null,
+  };
+  bool needsPack(String key) {
+    final membership = data['membership'];
+    final expiry = membership?['expires'];
+    if (membership != null &&
+        (membership['features']?[key] != true ||
+            (expiry != null &&
+                DateTime.now().millisecondsSinceEpoch + serverOffset >=
+                    expiry))) {
+      go('Membership');
+      toast('Choose a pack with ${packFeatures[key]}.');
+      return true;
+    }
+    return false;
+  }
+
   void go(String p) {
+    if ((p == 'Yuki' || p == 'Tutor') && needsPack('yuki')) return;
     update(() {
       page = p;
       note = '';
@@ -679,9 +734,11 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       final left = 750 - DateTime.now().difference(start).inMilliseconds;
       if (left > 0) await Future<void>.delayed(Duration(milliseconds: left));
       setup = false;
-      go('Today');
+      final pickPack =
+          signingUp && data['membership'] != null && directCheckout;
+      go(pickPack ? 'Choose pack' : 'Today');
       celebrate('welcome');
-      unawaited(firstGuide('Today', welcome: true));
+      if (!pickPack) unawaited(firstGuide('Today', welcome: true));
     } catch (e) {
       if (signingUp && e.toString().contains('already registered')) {
         duplicateAddress = email.text.trim().toLowerCase();
@@ -741,6 +798,18 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     gap(),
     profileBanner(),
     gap(),
+    if (data['membership'] != null) ...[
+      tile(
+        'Membership',
+        data['membership']['expires'] != null
+            ? '${data["membership"]["name"]} · Valid until ${paidDate(data["membership"]["expires"])}'
+            : '${data["membership"]["name"]} · Upgrade',
+        Icons.workspace_premium_rounded,
+        () => go('Membership'),
+        color: butter,
+      ),
+      gap(),
+    ],
     galleryLink(),
     certLink(),
     gap(),
@@ -841,6 +910,9 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     }
     if (offline) return ServiceUnavailable(retry: restore);
     if (authNeeded) return Access(this);
+    if (page == 'Membership' || page == 'Choose pack') {
+      return Membership(this, newAccount: page == 'Choose pack');
+    }
     if (!authNeeded && (page == 'Yuki' || page == 'Tutor')) {
       return Yuki(host: this, focus: focus);
     }

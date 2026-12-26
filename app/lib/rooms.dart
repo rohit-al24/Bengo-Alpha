@@ -2,6 +2,7 @@ part of 'main.dart';
 
 extension Rooms on Hub {
   void newRoom(String type) => run(() async {
+    if (needsPack(roomFeature(type))) return;
     social = await api('social');
     invites = {};
     rtype = type;
@@ -450,6 +451,7 @@ extension Rooms on Hub {
           () => run(() async {
             typed = '';
             parts = [];
+            if (needsPack(roomFeature(r['type']))) return;
             room = r['joined'] == 0
                 ? await api('join', {'id': r['id']})
                 : await api("rooms/${r['id']}");

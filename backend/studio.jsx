@@ -1,3 +1,4 @@
+import { Payments } from "./payments.jsx";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -1521,7 +1522,9 @@ function Studio() {
     "Grammar",
     "Question bank",
     "Arcade & scenes",
-    ...(data?.ai ? ["Certifications", "People", "Rooms", "AI settings"] : []),
+    ...(data?.ai
+      ? ["Certifications", "Payments", "People", "Rooms", "AI settings"]
+      : []),
   ];
   const library = tabs.slice(0, 2).includes(view);
   const list = !data
@@ -1626,17 +1629,21 @@ function Studio() {
                 Sign out
               </button>
             </header>
-            {view !== "Certifications" && view !== "Arcade & scenes" && (
-              <div className="stats">
-                {stats.map(([title, count]) => (
-                  <div key={title} className="box">
-                    <small>{title}</small>
-                    <strong>{count}</strong>
-                  </div>
-                ))}
-              </div>
-            )}
-            {view === "Certifications" ? (
+            {view !== "Payments" &&
+              view !== "Certifications" &&
+              view !== "Arcade & scenes" && (
+                <div className="stats">
+                  {stats.map(([title, count]) => (
+                    <div key={title} className="box">
+                      <small>{title}</small>
+                      <strong>{count}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+            {view === "Payments" ? (
+              <Payments api={api} />
+            ) : view === "Certifications" ? (
               <Certifications api={api} />
             ) : view === "Arcade & scenes" ? (
               <GameLibrary

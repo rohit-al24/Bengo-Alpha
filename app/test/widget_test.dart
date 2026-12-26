@@ -6,7 +6,147 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 Future<bool> reachable() async => true;
+
+class PackTestHub extends Hub {
+  final Obj current = {
+    'id': 1,
+    'enabled': true,
+    'accepting': true,
+    'name': 'Starter',
+  };
+  @override
+  void update(VoidCallback fn) => fn();
+  @override
+  Future<Obj> api(String path, [Obj? body]) async {
+    switch (path) {
+      case 'membership':
+        return {
+          'current': current,
+          'plans': [
+            {
+              'id': 1,
+              'name': 'Starter',
+              'price': 0,
+              'discounts': [0, 0, 0, 0],
+              'features': {},
+              'active': true,
+            },
+            {
+              'id': 2,
+              'name': 'Explorer',
+              'price': 14900,
+              'discounts': [0, 10, 15, 25],
+              'features': {'scenes': true},
+              'active': true,
+            },
+            {
+              'id': 3,
+              'name': 'Fluent',
+              'price': 29900,
+              'discounts': [0, 10, 15, 25],
+              'features': {'yuki': true},
+              'active': true,
+            },
+          ],
+          'referral': 'REF-EXAMPLE',
+          'referrals': 0,
+          'orders': [],
+        };
+      case 'membership/quote':
+        return {
+          ...body!,
+          'name': 'Explorer',
+          'base': 44700,
+          'termDiscount': 4470,
+          'savings': 0,
+          'amount': 40230,
+        };
+      case 'membership/order':
+        return {
+          ...body!,
+          'name': 'Explorer',
+          'id': 'BG123',
+          'payee': 'Test Store',
+          'vpa': 'demo@bank',
+          'expires': DateTime.now().millisecondsSinceEpoch + 1800000,
+          'status': 'open',
+        };
+      default:
+        throw StateError(path);
+    }
+  }
+}
+
 void main() {
+  testWidgets(
+    'Desktop member can review renewal dates and see unavailable methods',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final host = PackTestHub();
+      host.current.addAll({
+        'id': 2,
+        'name': 'Explorer',
+        'expires': DateTime(2099, 3, 12).millisecondsSinceEpoch,
+        'accepting': false,
+      });
+      host.data = {'membership': host.current};
+      await tester.pumpWidget(MaterialApp(home: Membership(host)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.textContaining('Valid until 2099-03-12'), findsOneWidget);
+      expect(
+        tester.getCenter(find.text('Starter')).dy,
+        tester.getCenter(find.text('Fluent')).dy,
+      );
+      await tester.ensureVisible(find.text('Renew'));
+      await tester.tap(find.text('Renew'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('UPI app'), findsOneWidget);
+      expect(find.text('Scan QR'), findsOneWidget);
+      expect(find.text('Check availability'), findsOneWidget);
+      expect(find.text('Continue to UPI'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'Narrow membership screen shows term price and requires bank review',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final host = PackTestHub();
+      host.data = {'membership': host.current};
+      await tester.pumpWidget(
+        MaterialApp(home: Membership(host, newAccount: true)),
+      );
+      await tester.pump();
+      expect(find.text('Continue free'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.scrollUntilVisible(
+        find.text('Explorer'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('₹402.30  ·  3 mo'), findsOneWidget);
+      await tester.ensureVisible(find.text('Buy now').first);
+      await tester.pump();
+      await tester.tap(find.text('Buy now').first);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Total due'), findsOneWidget);
+      await tester.ensureVisible(find.text('Continue to UPI'));
+      await tester.pump();
+      await tester.tap(find.text('Continue to UPI'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Submit for verification'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets("Yuki places kana over each kanji group", (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
