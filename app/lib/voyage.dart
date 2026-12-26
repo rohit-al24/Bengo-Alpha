@@ -633,6 +633,7 @@ extension Voyage on Hub {
     ),
   ];
   Future<void> pickGame(String k) async {
+    if (needsPack('arcade')) return;
     if (k == 'raid') {
       newRoom(k);
       return;
@@ -892,6 +893,7 @@ extension Voyage on Hub {
   ];
   void openScene(String route, {String? choice, bool restart = false}) =>
       run(() async {
+        if (needsPack('scenes')) return;
         extra = await api('scene', {
           'route': route,
           'restart': restart,

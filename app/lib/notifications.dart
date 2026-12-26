@@ -113,6 +113,7 @@ extension NotificationCenter on Hub {
                   toast('This invitation has ended.');
                   return;
                 }
+                if (needsPack(roomFeature(r['type']))) return;
                 room = r['joined'] == 0
                     ? await api('join', {'id': r['id']})
                     : await api("rooms/${r['id']}");

@@ -1,3 +1,4 @@
+import { billing } from "./billing.js";
 import { awards } from "./certificates.js";
 import { arcadeBank } from "./arcade.js";
 import { voyage, games } from "./voyage.js";
@@ -425,7 +426,9 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         (s.learned || s.status !== "learn"),
     );
     const due = dueRows(u, d);
+    const membership = commerce.current(u);
     return {
+      membership,
       ...awardsService.summary(u.id),
       voyage: journey.board(u, path),
       pendingBattles: all(
@@ -455,7 +458,10 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       started,
       due,
       resume: sets.some((x) => x.status === "resume"),
-      ai: !!u.aiAccess && !!config().key,
+      ai:
+        !!u.aiAccess &&
+        !!config().key &&
+        (!membership.enabled || membership.features.yuki),
       content,
       dailyDone: !!one(
         "SELECT 1 FROM quizzes WHERE uid=? AND mode='daily' AND day=? AND done",
@@ -495,6 +501,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       u.id,
     );
     check(r && (allowInvite || r.joined), "Room unavailable.", 403);
+    if (!allowInvite) commerce.gateRoom(u, r.type);
     return r;
   }
   const seats = (rid) =>
@@ -621,6 +628,20 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   if (existsSync(web)) app.use("/learn", express.static(web));
   app.get("/favicon.ico", (_, res) => res.status(204).end());
   app.get("/health", (_, res) => res.json({ ok: true }));
+  const commerce = billing({
+    db,
+    one,
+    all,
+    run,
+    atomic,
+    now,
+    credit,
+    env,
+    verify,
+    request,
+    vault,
+  });
+  commerce.mount(app);
   app.use("/api/admin/certifications", express.json({ limit: "8mb" }));
   app.use("/api", express.json({ limit: "1200kb" }), (req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -749,6 +770,28 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   post("logout", (_, b, r) => {
     run("DELETE FROM sessions WHERE token=?", r.token);
     return { ok: true };
+  });
+  app.use(
+    ["/api/membership", "/api/admin/payments"],
+    rateLimit({
+      windowMs: 60000,
+      limit: 60,
+      keyGenerator: (r) => String(r.user.id),
+      message: { error: "Please wait a minute and try again." },
+    }),
+  );
+  commerce.learner(get, post);
+  app.use(["/api/practice", "/api/lantern"], (req, res, next) => {
+    commerce.requireFeature(req.user, "arcade");
+    next();
+  });
+  app.use("/api/scene", (req, res, next) => {
+    commerce.requireFeature(req.user, "scenes");
+    next();
+  });
+  app.use("/api/tutor", (req, res, next) => {
+    commerce.requireFeature(req.user, "yuki");
+    next();
   });
   const alerts = notifications({
     db,
@@ -1018,6 +1061,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         ])
         .parse(b.mode),
       d = day(u);
+    if (mode === "arcade") commerce.requireFeature(u, "arcade");
     let batch,
       prepared,
       setKey = null;
@@ -1269,6 +1313,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         u.id,
       );
       check(q, "Missing quiz.");
+      if (q.mode === "arcade") commerce.requireFeature(u, "arcade");
       const items = JSON.parse(q.items),
         answers = JSON.parse(q.answers);
       if (q.done || answers.length !== b.index) return quizView(q);
@@ -1367,6 +1412,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     };
   });
   get("incoming", (u) => ({
+    membership: commerce.current(u),
     count: incoming(u),
     unread: alerts.unread(u.id),
     latest: alerts.latest(u.id),
@@ -1474,6 +1520,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     const type = z
       .enum(["story", "match", "royale", ...Object.keys(games)])
       .parse(b.type);
+    commerce.gateRoom(u, type);
     const ids = z
       .array(id)
       .min(1)
@@ -1519,6 +1566,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   get("rooms/:id", (u, b, r) => room(u, Number(r.params.id)));
   post("join", (u, b) => {
     const r = member(u, id.parse(b.id), true);
+    commerce.gateRoom(u, r.type);
     check(r.state === "waiting", "Room no longer waiting.");
     if (
       run(
@@ -1606,6 +1654,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       "The host can start when everyone has joined.",
       409,
     );
+    for (const p of group) commerce.gateRoom({ id: p.uid }, r.type);
     function notifyStart() {
       for (const p of group)
         if (p.uid !== u.id)
@@ -1856,6 +1905,16 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     );
     next();
   });
+  app.use(
+    ["/api/admin/payments/setup", "/api/admin/payments/razorpay"],
+    rateLimit({
+      windowMs: 60000,
+      limit: 6,
+      keyGenerator: (r) => String(r.user.id),
+      message: { error: "Wait a minute before trying setup again." },
+    }),
+  );
+  commerce.admin(get, post);
   awardsService.admin(get, post);
   bank.admin(get, post);
   get("admin/grammar", (_, b, r) =>

@@ -139,6 +139,7 @@ extension Study on Hub {
   }
 
   void startQuiz(String mode) => run(() async {
+    if (mode == 'arcade' && needsPack('arcade')) return;
     quiz = await api('quiz', {
       'mode': mode,
       if (mode == 'retry') 'quiz': quiz['id'],

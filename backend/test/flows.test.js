@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
@@ -38,51 +39,59 @@ const creds = (username) => ({
   email: username + "@test.example",
   confirmPassword: profile.password,
 });
-function suite(t, sendPush) {
+function suite(t, sendPush, overrides = {}, gateway) {
   let time = Date.parse("2026-06-01T08:00:00Z"),
     heard = "駅です";
   const prompts = [];
   const app = createApp({
     path: ":memory:",
-    env,
+    env: { ...env, ...overrides },
     now: () => time,
     sendPush,
-    request: async (url, o) => {
-      assert.equal(o.headers.Authorization, "Bearer secret-api-test");
-      if (url.endsWith("transcriptions")) return Response.json({ text: heard });
-      const body = JSON.parse(o.body);
-      assert.equal(body.store, false);
-      prompts.push(JSON.parse(body.input));
-      return Response.json({
-        output: [
-          {
-            content: [
-              {
-                type: "output_text",
-                text: JSON.stringify(
-                  body.instructions.includes("independent Japanese")
-                    ? {
-                        rows: [
-                          {
-                            cue: "Ask for a ticket",
-                            prompt: "何にしますか。",
-                            answer: "切符をください。",
-                            others: ["明日です。", "さようなら。"],
-                            hint: "切符 means ticket.",
-                          },
-                        ],
-                      }
-                    : body.instructions.includes("role-play")
-                      ? fake
-                      : word,
-                ),
-              },
-            ],
-          },
-        ],
-      });
-    },
+    request:
+      gateway ??
+      (async (url, o) => {
+        assert.equal(o.headers.Authorization, "Bearer secret-api-test");
+        if (url.endsWith("transcriptions"))
+          return Response.json({ text: heard });
+        const body = JSON.parse(o.body);
+        assert.equal(body.store, false);
+        prompts.push(JSON.parse(body.input));
+        return Response.json({
+          output: [
+            {
+              content: [
+                {
+                  type: "output_text",
+                  text: JSON.stringify(
+                    body.instructions.includes("independent Japanese")
+                      ? {
+                          rows: [
+                            {
+                              cue: "Ask for a ticket",
+                              prompt: "何にしますか。",
+                              answer: "切符をください。",
+                              others: ["明日です。", "さようなら。"],
+                              hint: "切符 means ticket.",
+                            },
+                          ],
+                        }
+                      : body.instructions.includes("role-play")
+                        ? fake
+                        : word,
+                  ),
+                },
+              ],
+            },
+          ],
+        });
+      }),
   });
+  // Existing gameplay suites exercise all modules. Billing tests use the real defaults.
+  if (overrides.BILLING_ENABLED === undefined)
+    app.locals.db.exec(
+      "UPDATE packs SET body=json_set(body,'$.features',(SELECT json_extract(body,'$.features') FROM packs WHERE id=3)) WHERE id=1",
+    );
   t.after(() => app.locals.db.close());
   const api = request(app);
   const call = async (token, url, body, status = 200) => {
@@ -1025,6 +1034,10 @@ test("Admin discovery filters models and keeps provider credentials separate", a
     },
   });
   t.after(() => app.locals.db.close());
+  // Provider integration exercises paid voice access with an active Fluent term.
+  app.locals.db.exec(
+    "INSERT INTO subscriptions SELECT id,3,4102444800000 FROM users WHERE role='admin'",
+  );
   const api = request(app);
   const { token } = (
     await api
@@ -1234,6 +1247,10 @@ test("Gemini and Claude discovery, generation and delegated WAV transcription", 
     },
   });
   t.after(() => app.locals.db.close());
+  // Provider integration exercises paid voice access with an active Fluent term.
+  app.locals.db.exec(
+    "INSERT INTO subscriptions SELECT id,3,4102444800000 FROM users WHERE role='admin'",
+  );
   const api = request(app),
     { token } = (
       await api
@@ -1908,4 +1925,344 @@ test("Dragon Raid pays only perfect players on a winning team", async (t) => {
     }
   assert.equal((await call(a, "rooms/" + id)).earnedXP, 28);
   assert.equal((await call(b, "rooms/" + id)).earnedXP, 0);
+});
+
+const merchant = {
+  BILLING_ENABLED: "true",
+  UPI_VPA: "demo@bank",
+  UPI_MERCHANT: "Example Shop",
+  UPI_MCC: "8299",
+};
+test("UPI quote, manual verification, referral and access expiry", async (t) => {
+  const { call, reg, staff, advance, db } = suite(t, null, merchant),
+    admin = await staff(),
+    a = await reg("buyer"),
+    b = await reg("invitefriend");
+  const offer = {
+    pack: 3,
+    months: 3,
+    code: (await call(b, "membership")).referral,
+  };
+  await call(a, "admin/payments", null, 403);
+  await call(b, "membership/quote", offer, 400);
+  await call(a, "tutor", { text: "hello" }, 403);
+  await call(a, "rooms", { type: "royale", friends: [1] }, 403);
+  await call(a, "scene", { route: "Lost luggage" }, 403);
+  const quote = await call(a, "membership/quote", offer);
+  assert.equal(quote.amount, 72657);
+  await call(a, "membership/order", { ...offer, amount: 1 }, 409);
+  const order = await call(a, "membership/order", {
+    ...offer,
+    amount: quote.amount,
+  });
+  const params = new URL(order.uri).searchParams;
+  assert.equal(params.get("am"), "726.57");
+  assert.equal(params.get("pa"), merchant.UPI_VPA);
+  assert.equal(params.get("tr"), order.id);
+  assert(order.qr.startsWith("iVBOR"));
+  const utr = "123456789123",
+    proof = { id: order.id, utr };
+  await call(b, "membership/receipt", proof, 409);
+  await call(a, "membership/receipt", proof);
+  assert.equal((await call(a, "membership")).current.id, 1);
+  const review = {
+    ...proof,
+    approve: true,
+    amount: quote.amount,
+    confirmed: true,
+  };
+  await call(a, "admin/payments/review", review, 403);
+  await call(admin, "admin/payments/review", { ...review, amount: 2 }, 400);
+  await call(
+    admin,
+    "admin/payments/review",
+    { ...review, utr: "123456789111" },
+    400,
+  );
+  await call(admin, "admin/payments/review", review);
+  await call(admin, "admin/payments/review", review, 409);
+  assert.equal((await call(a, "me")).membership.id, 3);
+  assert.equal((await call(b, "me")).user.xp, 100);
+  await call(a, "scene", { route: "Lost luggage" });
+  await call(a, "membership/quote", offer, 400);
+  const second = await call(b, "membership/order", {
+    pack: 3,
+    months: 1,
+    amount: 29900,
+  });
+  await call(b, "membership/receipt", { id: second.id, utr });
+  await call(
+    admin,
+    "admin/payments/review",
+    { ...review, id: second.id, amount: 29900 },
+    409,
+  );
+  await call(admin, "admin/payments/review", { id: second.id, approve: false });
+  assert(
+    !JSON.stringify(db.prepare("select * from orders").all()).includes(utr),
+  );
+  advance(94 * 86400000);
+  const renewed = (
+    await call("", "login", {
+      email: creds("buyer").email,
+      password: profile.password,
+    })
+  ).token;
+  await call(renewed, "scene", { route: "Lost luggage" }, 403);
+  assert.equal((await call(renewed, "incoming")).membership.id, 1);
+  await call(renewed, "tutor", { text: "hello" }, 403);
+  await call(renewed, "lantern/start", {}, 403);
+  await call(renewed, "rooms", { type: "match" }, 403);
+});
+test("Promo cap reservation, expiry, plan edits and disabled checkout", async (t) => {
+  const { call, reg, staff, advance } = suite(t, null, merchant),
+    admin = await staff(),
+    a = await reg("promoone"),
+    b = await reg("promotwo");
+  const pack = (await call(admin, "admin/payments")).plans[1];
+  await call(admin, "admin/payments/plan", { ...pack, price: 10000 });
+  await call(admin, "admin/payments/promo", {
+    code: "HELLO",
+    percent: 25,
+    cap: 1,
+    active: true,
+    expires: Date.parse("2027-01-01"),
+  });
+  const deal = { code: "hello", months: 1, pack: 2, amount: 7500 };
+  const o = await call(a, "membership/order", deal);
+  await call(b, "membership/order", deal, 409);
+  advance(31 * 60000);
+  await call(a, "membership/receipt", { id: o.id, utr: "123456789123" }, 409);
+  const next = await call(b, "membership/order", deal);
+  await call(b, "membership/receipt", { id: next.id, cancel: true });
+  await call(a, "membership/order", deal);
+  const other = suite(t);
+  await other.call(await other.reg("disabled"), "membership/order", deal, 409);
+});
+
+test("Studio pause preserves membership restrictions and allows resuming checkout", async (t) => {
+  const { call, reg, staff } = suite(t, null, merchant),
+    a = await reg("pausedbuyer"),
+    admin = await staff();
+  const deal = { pack: 2, months: 1, amount: 14900 };
+  await call(a, "admin/payments/pause", { paused: true }, 403);
+  await call(admin, "admin/payments/pause", { paused: true });
+  await call(a, "membership/order", deal, 409);
+  await call(a, "scene", { route: "Lost luggage" }, 403);
+  await call(admin, "admin/payments/pause", { paused: false });
+  await call(a, "membership/order", deal);
+});
+
+test("Free accounts can review upgrades while collection is offline and cannot start paid modules", async (t) => {
+  const { call, reg } = suite(t, null, { BILLING_ENABLED: "false" });
+  const a = await reg("freebuyer");
+  const membership = (await call(a, "me")).membership;
+  assert.equal(membership.id, 1);
+  assert(!Object.values(membership.features).some(Boolean));
+  const offer = { pack: 2, months: 3, amount: 40230 };
+  const quote = await call(a, "membership/quote", offer);
+  assert.equal(quote.amount, 40230);
+  assert.equal(quote.accepting, false);
+  assert.equal(quote.ends, Date.parse("2026-09-01T08:00:00Z"));
+  await call(a, "membership/order", offer, 409);
+  for (const path of [
+    "practice",
+    "scene",
+    "tutor",
+    "lantern/start",
+    "lantern/pick",
+    "quiz",
+    "rooms",
+  ])
+    await call(a, path, { mode: "arcade", type: "match" }, 403);
+  await call(a, "quiz", { mode: "daily" });
+});
+
+test("Studio setup validates merchant, requires fresh admin credentials and controls UPI orders", async (t) => {
+  const { reg, staff, call } = suite(t, null, { BILLING_ENABLED: "false" });
+  const a = await reg("shopbuyer"),
+    admin = await staff(),
+    path = "admin/payments/setup";
+  const setup = {
+    vpa: "demo@bank",
+    mc: "8299",
+    payee: "Demo Shop",
+    enabled: true,
+    confirmed: true,
+    password: env.ADMIN_PASSWORD,
+    version: 0,
+  };
+  await call(a, path, setup, 403);
+  await call(admin, path, { ...setup, password: "wrong" }, 403);
+  await call(admin, path, { ...setup, mc: "829" }, 400);
+  await call(admin, path, { ...setup, confirmed: false }, 400);
+  await call(admin, path, setup);
+  const status = await call(admin, "admin/payments");
+  assert(status.accepting);
+  assert.equal(status.setup.version, 1);
+  assert(!JSON.stringify(status).includes(env.ADMIN_PASSWORD));
+  const order = await call(a, "membership/order", {
+    pack: 2,
+    months: 1,
+    amount: 14900,
+  });
+  assert.equal(new URL(order.uri).searchParams.get("pa"), setup.vpa);
+  await call(admin, path, { ...setup, vpa: "other@bank", version: 1 }, 409);
+  await call(admin, path, { ...setup, enabled: false, version: 1 });
+  assert.equal((await call(a, "membership")).current.accepting, false);
+});
+test("Razorpay test orders, signed webhook, reconciled access and isolation", async (t) => {
+  let remote = "order_mock123";
+  const key = "rzp_test_example",
+    secret = randomBytes(18).toString("hex"),
+    webhook = randomBytes(20).toString("hex");
+  let payment = {
+    order_id: remote,
+    id: "pay_abc",
+    currency: "INR",
+    amount: 14900,
+    status: "authorized",
+    captured: false,
+  };
+  const gateway = async (url, o) => {
+    assert.equal(
+      o.headers.Authorization,
+      "Basic " + Buffer.from(key + ":" + secret).toString("base64"),
+    );
+    if (url.endsWith("orders?count=1")) return Response.json({ items: [] });
+    if (url.endsWith("/orders"))
+      return Response.json({ ...JSON.parse(o.body), id: remote });
+    assert(url.endsWith("/orders/" + remote + "/payments"));
+    return Response.json({ items: [payment] });
+  };
+  const { call, api, staff, reg, db } = suite(
+      t,
+      null,
+      { BILLING_ENABLED: "false" },
+      gateway,
+    ),
+    admin = await staff(),
+    a = await reg("tester1"),
+    b = await reg("other1");
+  const setup = {
+      action: "connect",
+      key,
+      secret,
+      webhook,
+      password: env.ADMIN_PASSWORD,
+      username: "tester1",
+    },
+    route = "admin/payments/razorpay";
+  await call(a, route, setup, 403);
+  await call(admin, route, { ...setup, key: "rzp_live_invalid" }, 400);
+  await call(admin, route, setup);
+  const config = await call(admin, "admin/payments");
+  assert.equal(config.razorpay.username, "tester1");
+  assert(!JSON.stringify(config).includes(secret));
+  assert(
+    !db
+      .prepare("select sealed from rzp_test_config")
+      .get()
+      .sealed.includes(secret),
+  );
+  const offer = { pack: 2, amount: 14900, months: 1, sandbox: true };
+  await call(b, "membership/order", offer, 409);
+  await call(a, "membership/order", { ...offer, amount: 1 }, 409);
+  const order = await call(a, "membership/order", offer),
+    id = order.id;
+  assert(order.sandbox);
+  const html = await api.get("/checkout/" + id).expect(200);
+  assert(html.text.includes(remote) && !html.text.includes(secret));
+  const status = "membership/razorpay/status";
+  await call(b, status, { id }, 404);
+  assert.equal((await call(a, status, { id })).status, "pending");
+  const send = (event, signed = true) => {
+    const raw = JSON.stringify(
+      { event, payload: { payment: { entity: payment } } },
+      null,
+      2,
+    );
+    return api
+      .post("/api/webhooks/razorpay")
+      .set("Content-Type", "application/json")
+      .set(
+        "x-razorpay-signature",
+        createHmac("sha256", signed ? webhook : "bad")
+          .update(raw)
+          .digest("hex"),
+      )
+      .send(raw);
+  };
+  await send("payment.captured", false).expect(401);
+  await send("payment.failed").expect(200);
+  payment = { ...payment, status: "captured", captured: true, amount: 5 };
+  await send("payment.captured").expect(409);
+  await call(a, "scene", { route: "Lost luggage" }, 403);
+  payment.amount = 14900;
+  await send("payment.captured").expect(200);
+  const first = (await call(a, "membership")).current;
+  assert.equal(first.id, 2);
+  await send("payment.captured").expect(200);
+  await send("order.paid").expect(200);
+  assert.equal((await call(a, status, { id })).status, "simulated");
+  assert.equal((await call(a, "membership")).current.expires, first.expires);
+  await call(a, "scene", { route: "Lost luggage" });
+  await call(b, "scene", { route: "Lost luggage" }, 403);
+  assert.equal((await call(admin, "admin/payments")).totals.gross, 0);
+  remote = "order_mock456";
+  payment = { ...payment, id: "pay_second", order_id: remote };
+  const renewal = await call(a, "membership/order", offer);
+  const body = { id: renewal.id };
+  const checks = await Promise.all([
+    call(a, status, body),
+    call(a, status, body),
+  ]);
+  assert(checks.every((c) => c.status === "simulated"));
+  assert.equal(
+    (await call(a, "membership")).current.expires,
+    Date.parse("2026-08-01T08:00:00Z"),
+  );
+  await call(admin, route, {
+    action: "disconnect",
+    password: env.ADMIN_PASSWORD,
+  });
+  assert.equal((await call(a, "membership")).current.id, 1);
+});
+
+test("full free access freezes only active plans, blocks checkout and restores restrictions", async (t) => {
+  const { call, reg, staff, advance, db } = suite(t, null, merchant);
+  const admin = await staff(), buyer = await reg("freebuyer"), basic = await reg("freebasic");
+  const route = "admin/payments/free-access";
+  const at = Date.parse("2026-06-01T08:00:00Z"), day = 86400000;
+  const insert = db.prepare("INSERT INTO subscriptions SELECT id,2,? FROM users WHERE username=?");
+  insert.run(at + 10000, "freebuyer");
+  insert.run(at, "freebasic");
+  await call(basic, route, { enabled: true }, 403);
+  await call(admin, route, { enabled: true });
+  advance(day);
+  await call(admin, route, { enabled: true });
+  assert.equal((await call(admin, "admin/payments")).totals.members, 1);
+  const state = await call(basic, "membership");
+  assert.equal(state.current.fullFree, true);
+  assert.equal(state.current.accepting, false);
+  assert.equal(state.current.expires, null);
+  assert.deepEqual(state.plans, []);
+  assert(Object.values(state.current.features).every(Boolean));
+  const offer = { pack: 2, months: 1, amount: 14900 };
+  for (const path of ["quote", "order", "receipt"]) {
+    await call(basic, "membership/" + path, offer, 409);
+  }
+  const newcomer = await reg("freenewcomer");
+  assert.equal((await call(newcomer,"incoming")).membership.fullFree, true);
+  await call(admin, route, { enabled: false });
+  advance(1000);
+  await call(admin, route, { enabled: false });
+  const restored = (await call(buyer, "incoming")).membership;
+  assert.equal(restored.id, 2);
+  assert.equal(restored.expires, at + day + 10000);
+  assert.equal((await call(basic, "me")).membership.id, 1);
+  await call(newcomer, "scene", { route: "Lost luggage" }, 403);
+  await call(newcomer, "membership/order", offer);
+  advance(10000);
+  assert.equal((await call(buyer, "incoming")).membership.id, 1);
 });

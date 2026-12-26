@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 include = [
     'app/fonts/*','README.md', 'vocabulary-audit.csv','backend/load-check.js', 'Dockerfile', '.dockerignore',
-    'backend/notifications.js','backend/lessons.js','backend/certificates.js','backend/arcade.js','backend/voyage.js','backend/grammar.js','backend/scenes.js','backend/minna.js','backend/data/minna.json','backend/studio.jsx','backend/ai.js','backend/royale.js','backend/stories.js', 'backend/db.js', 'backend/server.js', 'backend/setup.js',
+    'backend/billing.js','backend/razorpay.js','backend/payments.jsx','backend/notifications.js','backend/lessons.js','backend/certificates.js','backend/arcade.js','backend/voyage.js','backend/grammar.js','backend/scenes.js','backend/minna.js','backend/data/minna.json','backend/studio.jsx','backend/ai.js','backend/royale.js','backend/stories.js', 'backend/db.js', 'backend/server.js', 'backend/setup.js',
     'backend/package.json', 'backend/package-lock.json', 'backend/.env.example',
     'backend/data/*.txt','backend/data/reference/*.webp', 'backend/public/*.js', 'backend/public/*.html',
     'backend/public/brand.png','backend/public/*.pdf','backend/public/*.css', 'backend/test/*.js', 'app/build/web/**/*',

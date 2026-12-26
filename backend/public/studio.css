@@ -525,3 +525,73 @@ aside .brand small {
 .savedDesign { padding: 0 14px 18px; }
 .savedDesign button { margin-right: 10px; }
 .savedDesign [role=status]:not(:empty) {margin: 12px 0;}
+
+.commerce fieldset {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.commerce .box {
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+.paymentTabs,
+.paymentFields,
+.paymentSwitch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.paymentFields {
+  justify-content: space-between;
+}
+.paymentFields label {
+  flex: 1;
+  min-width: 58px;
+  margin: 0 0 14px;
+}
+.paymentSwitch {
+  justify-content: space-between;
+  margin: 12px 0;
+  font-size: 15px;
+}
+.paymentSwitch input {
+  width: 21px;
+  height: 21px;
+  accent-color: #6340db;
+  margin: 0;
+}
+.paymentSwitch input[role="switch"] {
+  appearance: none;
+  width: 40px;
+  border-radius: 22px;
+  background: #dfdbec;
+  cursor: pointer;
+  padding: 3px;
+  height: 23px;
+  border: none;
+}
+.paymentSwitch input[role="switch"]:before {
+  display: block;
+  content: "";
+  width: 17px;
+  height: 17px;
+  background: white;
+  border-radius: 50%;
+  transition: transform 0.2s;
+}
+.paymentSwitch input[role="switch"]:checked {
+  background: #6239ed;
+}
+.paymentSwitch input[role="switch"]:checked:before {
+  transform: translateX(17px);
+}
+.packGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  gap: 16px;
+}
+.commerce .stats strong {
+  font-size: clamp(18px, 2vw, 29px);
+}

@@ -230,6 +230,7 @@ class GameLight extends CustomPainter {
 
 extension GameRewards on Hub {
   void beginPairs() => run(() async {
+    if (needsPack('arcade')) return;
     lantern = await api('lantern/start', {});
     go('Pairs');
   });
