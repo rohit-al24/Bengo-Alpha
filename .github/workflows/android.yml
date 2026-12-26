@@ -1,0 +1,51 @@
+name: BenGo Android test APK
+on:
+  push:
+    branches: [build/android-apk]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: app
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Flutter
+        run: |
+          git clone --quiet --depth 1 --branch 3.44.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+      - name: Build universal APK
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter build apk --release --no-pub --build-name=1.0.2 --build-number=3 --dart-define=BENGO_URL=https://linux-bdb.krgi.co.in
+      - name: Verify Android package
+        run: |
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          apk=BenGo-1.0.2-krgi.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion:|native-code:|application-label:)'
+          unzip -p "$apk" lib/arm64-v8a/libapp.so > "$RUNNER_TEMP/libapp.so"
+          grep -aFq 'https://linux-bdb.krgi.co.in' "$RUNNER_TEMP/libapp.so"
+          sha256sum "$apk" | tee "$apk.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BenGo-Android
+          path: |
+            app/BenGo-1.0.2-krgi.apk
+            app/BenGo-1.0.2-krgi.apk.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
