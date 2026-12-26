@@ -142,7 +142,7 @@ class _LessonTrailState extends State<LessonTrail> {
       final test = list[i]['status'] != 'learn';
       // The reversed list measures offsets from the bottom of each lesson.
       final target =
-          (16 + i * extent + (test ? 190 : 105) - pos.viewportDimension * .5)
+          (16 + i * extent + (test ? 154 : 69) - pos.viewportDimension * .5)
               .clamp(0.0, pos.maxScrollExtent)
               .toDouble();
       if (MediaQuery.disableAnimationsOf(context)) {
@@ -228,6 +228,7 @@ class _LessonTrailState extends State<LessonTrail> {
                 ),
               ],
             ),
+            h.rewardButtons(),
             gap(5),
             Row(
               children: [
@@ -351,7 +352,7 @@ class _LessonTrailState extends State<LessonTrail> {
                           : 'Learn';
                       return Positioned(
                         left: w / 2 + (test ? dx : -dx) - 54,
-                        top: test ? 10 : 96,
+                        top: test ? 46 : 132,
                         width: 108,
                         child: Semantics(
                           button: true,
@@ -446,6 +447,7 @@ class _LessonTrailState extends State<LessonTrail> {
                       );
                     }
 
+                    final seal = h.sealFor(s);
                     final scene = CustomPaint(
                       painter: _RouteLine(
                         dx,
@@ -455,10 +457,19 @@ class _LessonTrailState extends State<LessonTrail> {
                       ),
                       child: Stack(
                         children: [
+                          if (seal != null)
+                            Positioned(
+                              left: w / 2 + dx - 24,
+                              top: 151,
+                              child: InkWell(
+                                onTap: () => h.showSeal(seal),
+                                child: LessonSeal(seal, size: 48),
+                              ),
+                            ),
                           node(false),
                           node(true),
                           Positioned(
-                            bottom: 6,
+                            top: 5,
                             left: 14,
                             right: 14,
                             child: Center(
@@ -480,7 +491,7 @@ class _LessonTrailState extends State<LessonTrail> {
                                 child: FittedBox(
                                   fit: BoxFit.scaleDown,
                                   child: txt(
-                                    '${s["level"]}  ·  Lesson ${s["number"]}  ·  ${s["title"]}',
+                                    '${s["level"]} ${cities[s["level"]]}  ·  Lesson ${s["number"]}  ·  ${s["title"]}',
                                     14,
                                     ink,
                                     FontWeight.w800,
@@ -521,10 +532,10 @@ class _RouteLine extends CustomPainter {
   void paint(Canvas c, Size size) {
     final x = size.width / 2;
     final path = Path()
-      ..moveTo(x + dx, last ? 40 : 0)
-      ..lineTo(x + dx, 40)
-      ..cubicTo(x + dx, 100, x - dx, 63, x - dx, 125)
-      ..lineTo(x - dx, first ? 125 : size.height);
+      ..moveTo(x + dx, last ? 76 : 0)
+      ..lineTo(x + dx, 76)
+      ..cubicTo(x + dx, 136, x - dx, 99, x - dx, 161)
+      ..lineTo(x - dx, first ? 161 : size.height);
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round

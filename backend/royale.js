@@ -2,12 +2,18 @@ import { check } from "./ai.js";
 const levels = ["N5", "N4", "N3", "N2", "N1"];
 const duration = (d) =>
   (13 -
-    2 * Math.floor(d.turn / 4) +
-    (d.deck[d.turn].kind === "grammar" ? 5 : 0)) *
+    2 * Math.min(3, Math.floor(d.turn / 4)) +
+    (d.deck[d.turn].item.source
+      ? 7
+      : d.deck[d.turn].kind === "grammar"
+        ? 5
+        : 0)) *
   1000;
 const compare = (a, b) =>
   b.hp - a.hp || b.score - a.score || b.correct - a.correct;
 export function royale({
+  bank,
+  challenges,
   all,
   one,
   run,
@@ -15,6 +21,8 @@ export function royale({
   atomic,
   shuffle,
   user,
+  day,
+  onFinish,
 
   revise,
 }) {
@@ -58,7 +66,7 @@ export function royale({
     }
     const order = shuffle(range),
       used = new Set();
-    return Array.from({ length: 12 }, (_, i) => {
+    return Array.from({ length: bank.rounds("royale") }, (_, i) => {
       const kind = ["vocab", "kanji", "grammar"][i % 3],
         level =
           order[
@@ -130,9 +138,48 @@ export function royale({
       range = cap.slice(a, z + 1);
     } else range = lobbyRange(r, cap);
     const deck = cards(range);
-    const players = group.map(({ uid }) => ({
+    const mixed = challenges(user(r.owner), range, 9, "royale");
+    for (const [i, q] of mixed.entries()) {
+      const idx = i + 3;
+      const options = q.choices.map((en, k) => ({ en, id: k + 1, ta: "" }));
+      const correct = options.find((o) => o.en === q.answer);
+      if (!correct || options.length < 2) continue;
+      const old = deck[idx];
+      if (
+        old.item.level !== q.level &&
+        deck.filter((other) => other.item.level === old.item.level).length === 1
+      )
+        continue;
+      deck[idx] = {
+        kind: "arcade",
+        item: {
+          id: correct.id,
+          source: q.source,
+          jp: q.text,
+          level: q.level,
+          en: q.answer,
+          ta: "",
+          kana: q.kana ?? "",
+          ruby: q.ruby,
+        },
+        options,
+      };
+    }
+    const variant = b.variant ?? "Classic";
+    check(
+      ["Classic", "Teams", "Sudden death", "Ranked", "Tournament"].includes(
+        variant,
+      ),
+      "Unknown battle.",
+    );
+    check(
+      variant !== "Teams" || group.length % 2 === 0,
+      "Teams need an even number of players.",
+    );
+    const players = group.map(({ uid }, i) => ({
+      team: variant === "Teams" ? 1 + (i % 2) : null,
       uid,
-      hp: 4,
+      hp: variant === "Sudden death" ? 1 : 4,
       score: 0,
       combo: 0,
       best: 0,
@@ -144,6 +191,7 @@ export function royale({
     }));
     const d = {
       players,
+      variant,
       range,
       deck,
       history: [],
@@ -189,12 +237,16 @@ export function royale({
           out.hit = lock.target;
           damage[lock.target] = (damage[lock.target] || 0) + 1;
         }
-        if (p.combo % 2 === 0) p.shield = true;
+        if (d.variant !== "Sudden death" && p.combo % 2 === 0) p.shield = true;
+        if (p.combo % 5 === 0) {
+          out.points += 100;
+          p.score += 100;
+        }
         if (p.combo % 3 === 0) p.knife = true;
       } else {
         p.combo = 0;
         damage[p.uid] = (damage[p.uid] || 0) + (d.turn >= 9 ? 2 : 1);
-        if (lock) revise(user(p.uid), item.id, false);
+        if (lock && !item.source) revise(user(p.uid), item.id, false);
       }
     }
     // Resolve every attack together, independent of network order.
@@ -212,17 +264,47 @@ export function royale({
     }
     d.history.push({ item, kind, results });
     d.final =
-      active.filter((p) => p.hp).length <= 1 || d.turn === d.deck.length - 1;
+      new Set(active.filter((p) => p.hp).map((p) => p.team ?? p.uid)).size <=
+        1 || d.turn === d.deck.length - 1;
+    if (d.variant === "Tournament" && !d.final && (d.turn + 1) % 3 === 0) {
+      const live = active.filter((p) => p.hp).sort(compare);
+      const last = live.at(-1);
+      last.hp = 0;
+      last.eliminated = d.turn;
+      d.final = live.length <= 2;
+    }
     if (d.final) {
       const sorted = [...active].sort(compare);
       d.winners = sorted
         .filter((p) => p.correct && compare(sorted[0], p) === 0)
         .map((p) => p.uid);
+      if (d.variant === "Teams") {
+        const score = (t) =>
+          d.players
+            .filter((p) => p.team === t)
+            .reduce((s, p) => s + p.hp * 10000 + p.score, 0);
+        d.winners = d.players
+          .filter((p) => score(p.team) >= score(3 - p.team) && p.attempts)
+          .map((p) => p.uid);
+      }
     }
   }
   function payout(d, room) {
     for (const p of d.players) {
+      if (p.attempts) onFinish(user(p.uid));
       const won = d.winners.includes(p.uid);
+      if (d.variant === "Ranked" && p.attempts) {
+        const u = user(p.uid);
+        run(
+          "INSERT INTO journal VALUES(?,?,?, ?,?,?) ON CONFLICT(uid,day,skill,tag) DO UPDATE SET hits=hits+excluded.hits, tries=tries+excluded.tries",
+          p.uid,
+          day(u),
+          "battle",
+          "ranked",
+          p.correct,
+          p.attempts,
+        );
+      }
       const old =
         one("SELECT streak FROM victories WHERE uid=?", p.uid)?.streak || 0;
       p.streak = won ? old + 1 : 0;
@@ -308,7 +390,9 @@ export function royale({
       check(
         p.knife &&
           b.target !== uid &&
-          d.players.some((x) => x.uid === b.target && x.hp),
+          d.players.some(
+            (x) => x.uid === b.target && x.hp && (!p.team || x.team !== p.team),
+          ),
         "Knife unavailable or target out.",
       );
     d.locks[uid] = { choice: b.choice, left, target: b.target ?? null };
@@ -336,6 +420,9 @@ export function royale({
             kind: q.kind,
             level: x.level,
             jp: x.jp,
+            ...(x.source
+              ? { source: x.source, kana: x.kana, ruby: x.ruby }
+              : {}),
             options: q.options,
             ...(q.kind === "grammar"
               ? { example: x.example }
@@ -351,6 +438,7 @@ export function royale({
       total: d.deck.length,
       finalRound: d.final === true,
       range: d.range,
+      variant: d.variant,
       phase: d.phase,
       left: Math.max(0, d.deadline - now()),
       duration:

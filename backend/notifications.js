@@ -163,7 +163,7 @@ export function notifications({
   function remind() {
     const hours = new Map();
     for (const u of all(
-      "SELECT DISTINCT u.id,u.zone FROM users u JOIN sessions s ON s.uid=u.id WHERE s.expires>? AND u.active AND u.role='student'",
+      "SELECT DISTINCT u.id,u.zone FROM users u JOIN sessions s ON s.uid=u.id WHERE s.expires>? AND u.active AND s.studio=0",
       now(),
     )) {
       if (!hours.has(u.zone)) {
@@ -186,15 +186,38 @@ export function notifications({
         continue;
       const done = (date) =>
         one("SELECT 1 FROM test_days WHERE uid=? AND day=?", u.id, date);
+      if (hour === 18 && new Date(d).getUTCDay() === 0) {
+        const week = one(
+          "SELECT sum(tries) n,sum(hits) h FROM journal WHERE uid=? AND day BETWEEN ? AND ? AND skill!='task'",
+          u.id,
+          addDays(d, -6),
+          d,
+        );
+        if (week.n) {
+          notify(
+            u.id,
+            "motivation",
+            "Your week in Japanese",
+            week.h +
+              " correct from " +
+              week.n +
+              " attempts. Check your skill radar.",
+            { dedupe: key, ttl: 1800 },
+          );
+          continue;
+        }
+      }
       if (done(d)) continue;
       if (hour === 18)
         notify(
           u.id,
           "motivation",
           "Your Japanese break",
-          messages[
-            (Math.floor(Date.parse(d) / 86400000) + u.id) % messages.length
-          ],
+          one("SELECT 1 FROM learning WHERE uid=? AND weak", u.id)
+            ? "Try Memory Rescue to revisit your recent mistakes."
+            : messages[
+                (Math.floor(Date.parse(d) / 86400000) + u.id) % messages.length
+              ],
           { dedupe: key, ttl: 1800 },
         );
       else if (done(addDays(d, -1)))
@@ -202,7 +225,7 @@ export function notifications({
           u.id,
           "streak",
           "Keep your streak alive",
-          "Finish a lesson test or retake before midnight.",
+          "Finish your daily mix before midnight.",
           { dedupe: key, ttl: 1800 },
         );
     }

@@ -408,3 +408,120 @@ aside .brand small {
 .questionPool output {
   font-weight: 600;
 }
+
+.arcadeLibrary fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.arcadeLibrary .gameTools {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+.arcadeLibrary .gameTools label {
+  flex: 1;
+  min-width: 150px;
+  margin: 0;
+}
+.arcadeLibrary .gameEdit,
+.arcadeLibrary section {
+  padding: 20px;
+  background: #f5f3ff;
+  border: 1px solid #ded5ff;
+  border-radius: 18px;
+  margin-bottom: 16px;
+}
+.arcadeLibrary textarea {
+  width: 100%;
+  font: inherit;
+}
+.arcadeLibrary td {
+  overflow-wrap: anywhere;
+  max-width: 400px;
+}
+.arcadeLibrary [role="status"] {
+  color: #5234bc;
+  font-weight: 600;
+}
+
+.gamesNav {
+  display: grid;
+  border-left: 2px solid #e6e1ff;
+  margin-left: 14px;
+  padding-left: 6px;
+  gap: 2px;
+}
+.gamesNav button {
+  padding: 8px 10px;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.certs fieldset {
+  border: none;
+  min-width: 0;
+}
+.certs iframe {
+  margin-top: 18px;
+  width: 100%;
+  height: 520px;
+  border: none;
+}
+.certs .lessonChoices {
+  max-height: 330px;
+  overflow: auto;
+  margin: 16px 0;
+}
+.certs thead {
+  position: sticky;
+  top: 0;
+  background: white;
+  z-index: 1;
+}
+.certs td,
+.certs th {
+  padding: 7px;
+  text-align: center;
+}
+.certs td:first-child {
+  text-align: left;
+}
+.certs input[type="checkbox"] {
+  height: 20px;
+  width: 20px;
+  accent-color: #6743db;
+}
+.certs .certRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-top: 1px solid #e8e1ff;
+  padding: 14px;
+}
+.certs h2 {
+  margin-top: 24px;
+}
+
+.certs .designActions {
+  display:flex;
+  flex-wrap:wrap;
+  gap:12px;
+  align-items:center;
+}
+.certs .designActions label {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  cursor:pointer;
+}
+.certs .designActions input {
+  width:145px;
+  color:transparent;
+  cursor:pointer;
+}
+.savedDesign { padding: 0 14px 18px; }
+.savedDesign button { margin-right: 10px; }
+.savedDesign [role=status]:not(:empty) {margin: 12px 0;}

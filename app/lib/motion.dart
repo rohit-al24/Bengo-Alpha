@@ -456,7 +456,7 @@ Widget dock(
                                         ),
                                         child: Icon(
                                           recording
-                                              ? Icons.stop_rounded
+                                              ? Icons.pause_rounded
                                               : Icons.graphic_eq_rounded,
                                           color: Colors.white,
                                           size: 21,
@@ -631,9 +631,20 @@ extension Awards on Hub {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (success) const ColoredBox(color: Color(0xf7ffffff)),
-                      if (!reduce && !success)
-                        CustomPaint(painter: Sparks(a, kind)),
+                      if (success)
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: RadialGradient(
+                              radius: .4 + a,
+                              colors: const [
+                                Colors.white,
+                                Color(0xffe2dafd),
+                                Color(0x88845aff),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (!reduce) CustomPaint(painter: Sparks(a, kind)),
                       Align(
                         alignment: success
                             ? Alignment.center

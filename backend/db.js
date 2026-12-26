@@ -167,5 +167,9 @@ export function open(path) {
       INSERT INTO flags VALUES ('profiles3');
       COMMIT;`);
   }
+  if (!one("SELECT 1 FROM pragma_table_info('sessions') WHERE name='studio'"))
+    db.exec(
+      "ALTER TABLE sessions ADD COLUMN studio INTEGER NOT NULL DEFAULT 0",
+    );
   return { db, all, one, run };
 }

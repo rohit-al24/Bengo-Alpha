@@ -1,3 +1,4 @@
+import { upgrade } from "./grammar.js";
 import { seedMinna } from "./minna.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -93,6 +94,7 @@ export function curriculum({ db, all, one, run, atomic, shuffle }) {
       run("INSERT INTO flags VALUES ('lessons1')");
     });
   seedMinna({ db, all, one, run, atomic });
+  upgrade({ db, all, one, run, atomic });
   function path(u, includeLibrary = false) {
     // Keep one sequence per subject across the whole inclusive JLPT range.
     const groups = all(
@@ -157,12 +159,22 @@ export function curriculum({ db, all, one, run, atomic, shuffle }) {
       id,
     ).map((x) => ({ ...x, choices: JSON.parse(x.choices) }));
   }
-  function replace(id, rows) {
+  function replace(id, rows, draw) {
     check(
       one("SELECT 1 FROM lessons WHERE id=? AND kind='grammar'", id),
       "Select a grammar lesson.",
     );
     const questions = schema.parse(rows);
+    if (draw != null)
+      run(
+        "UPDATE lessons SET draw=? WHERE id=?",
+        z.number().int().min(1).max(500).parse(draw),
+        id,
+      );
+    run(
+      "DELETE FROM asked WHERE qid IN(SELECT id FROM grammar_questions WHERE lesson=?)",
+      id,
+    );
     const seen = new Set();
     const cards = all(
       "SELECT id,jp FROM content WHERE lesson=? AND active",
@@ -188,24 +200,36 @@ export function curriculum({ db, all, one, run, atomic, shuffle }) {
     }
     return { count: questions.length };
   }
-  function sample(rows) {
+  function sample(rows, uid, limit) {
     if (rows[0]?.kind !== "grammar") return null;
     const cards = new Map(rows.map((c) => [c.id, c]));
     const pool = all(
-      "SELECT * FROM grammar_questions WHERE lesson=?",
+      "SELECT q.*,coalesce(a.n,0) seen FROM grammar_questions q LEFT JOIN asked a ON a.qid=q.id AND a.uid=? WHERE q.lesson=?",
+      uid,
       rows[0].lesson,
     ).filter((q) => cards.has(q.cid));
     if (!pool.length) return null;
-    return shuffle(pool)
-      .slice(0, 10)
-      .map((q) => ({
-        item: cards.get(q.cid),
-        custom: q.prompt,
-        correctId: q.answer,
-        options: shuffle(
-          JSON.parse(q.choices).map((jp, i) => ({ id: i + 1, jp })),
-        ),
-      }));
+    const picked = shuffle(pool)
+      .sort((a, b) => a.seen - b.seen)
+      .slice(
+        0,
+        limit ??
+          one("SELECT draw FROM lessons WHERE id=?", rows[0].lesson).draw,
+      );
+    for (const q of picked)
+      run(
+        "INSERT INTO asked VALUES(?,?,1) ON CONFLICT(uid,qid) DO UPDATE SET n=n+1",
+        uid,
+        q.id,
+      );
+    return picked.map((q) => ({
+      item: cards.get(q.cid),
+      custom: q.prompt,
+      correctId: q.answer,
+      options: shuffle(
+        JSON.parse(q.choices).map((jp, i) => ({ id: i + 1, jp })),
+      ),
+    }));
   }
   return { create, path, locate, replace, bank, sample };
 }

@@ -1,7 +1,7 @@
 name: bengo
 description: Learn Japanese with friends in English and Tamil.
 publish_to: none
-version: 1.0.0+1
+version: 1.0.2+3
 environment:
   sdk: ^3.10.0
 dependencies:
@@ -22,6 +22,9 @@ flutter:
   shaders:
     - assets/ink.frag
   assets:
+    - assets/dawn.webp
+    - assets/stamps/
+    - assets/ruby.json
     - assets/mark.png
     - assets/characters.png
     - assets/animals.png

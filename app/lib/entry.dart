@@ -190,7 +190,7 @@ class Greeting extends StatelessWidget {
         );
         final fade = (progress * 3 - .85).clamp(0.0, 1.0);
         final center = h * (large ? .41 : .355);
-        return Motion((t) {
+        Widget frame(double t) {
           final list = <(double, Widget)>[];
           if (splash) {
             for (int i = 0; i < 4; i++) {
@@ -202,39 +202,46 @@ class Greeting extends StatelessWidget {
               final a = math
                   .min(progress * 6, (1 - progress) * 5)
                   .clamp(0.0, 1.0);
-              final tile = side * .24 * k;
+              final tile = side * .24;
               list.add((
                 z,
                 Positioned(
-                  left: x - tile / 2,
-                  top: y - tile / 2,
-                  child: Opacity(
-                    opacity: a,
-                    child: Transform(
-                      alignment: Alignment.center,
-                      transform: Matrix4.identity()
-                        ..setEntry(3, 2, .003)
-                        ..rotateY(.65 * math.cos(angle))
-                        ..rotateZ(.15 * z),
-                      child: Container(
-                        width: tile,
-                        height: tile,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(tile * .28),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0xffbca0ff),
-                              offset: Offset(0, 3),
+                  key: ValueKey(i),
+                  left: 0,
+                  top: 0,
+                  child: Transform.translate(
+                    offset: Offset(x - tile / 2, y - tile / 2),
+                    child: Transform.scale(
+                      scale: k,
+                      child: Opacity(
+                        opacity: a,
+                        child: Transform(
+                          alignment: Alignment.center,
+                          transform: Matrix4.identity()
+                            ..setEntry(3, 2, .003)
+                            ..rotateY(.65 * math.cos(angle))
+                            ..rotateZ(.15 * z),
+                          child: Container(
+                            width: tile,
+                            height: tile,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(tile * .28),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0xffbca0ff),
+                                  offset: Offset(0, 3),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                        child: txt(
-                          ['あ', 'カ', '日', '本'][i],
-                          tile * .52,
-                          jade,
-                          FontWeight.w900,
+                            child: txt(
+                              ['あ', 'カ', '日', '本'][i],
+                              tile * .52,
+                              jade,
+                              FontWeight.w900,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -246,6 +253,7 @@ class Greeting extends StatelessWidget {
           list.add((
             0,
             Positioned(
+              key: const ValueKey("mark"),
               top:
                   center -
                   side / 2 +
@@ -259,7 +267,11 @@ class Greeting extends StatelessWidget {
           return Stack(
             fit: StackFit.expand,
             children: [
-              CustomPaint(painter: Twilight(t)),
+              if (splash) ...[
+                const RepaintBoundary(child: _Dawn()),
+                CustomPaint(painter: Fireflies(t)),
+              ] else
+                CustomPaint(painter: Twilight(t)),
               Positioned(
                 left: (w - side * .72) / 2,
                 top: center + side * .48,
@@ -297,9 +309,39 @@ class Greeting extends StatelessWidget {
               ),
             ],
           );
-        }, seconds: 14);
+        }
+
+        return splash ? frame(progress * .85) : Motion(frame, seconds: 14);
       },
     ),
+  );
+}
+
+class _Dawn extends StatelessWidget {
+  const _Dawn();
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      const ColoredBox(color: Color(0xff392662)),
+      Image.asset(
+        'assets/dawn.webp',
+        fit: BoxFit.cover,
+        alignment: MediaQuery.orientationOf(context) == Orientation.landscape
+            ? const Alignment(0, .64)
+            : Alignment.center,
+        filterQuality: FilterQuality.low,
+      ),
+      const DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            colors: [Color(0x66251157), Color(0x66251157), Color(0x10251157)],
+            stops: [0, .38, 1],
+            radius: .75,
+          ),
+        ),
+      ),
+    ],
   );
 }
 
@@ -331,7 +373,7 @@ class Launch extends StatelessWidget {
   Widget build(BuildContext context) {
     if (MediaQuery.disableAnimationsOf(context)) return child;
     return TweenAnimationBuilder<double>(
-      duration: const Duration(milliseconds: 2100),
+      duration: const Duration(milliseconds: 1550),
       tween: Tween(begin: 0, end: 1),
       child: child,
       builder: (_, v, home) {
@@ -343,17 +385,24 @@ class Launch extends StatelessWidget {
           children: [
             IgnorePointer(
               ignoring: exit < .85,
-              child: ExcludeSemantics(excluding: exit < .85, child: home!),
+              child: TickerMode(
+                enabled: exit > 0,
+                child: RepaintBoundary(
+                  child: ExcludeSemantics(excluding: exit < .85, child: home!),
+                ),
+              ),
             ),
             if (v < 1)
               IgnorePointer(
                 child: ClipPath(
+                  clipBehavior: exit == 0 ? Clip.none : Clip.antiAlias,
                   clipper: Sunrise(exit),
                   child: Material(
-                    child: Greeting(
-                      splash: true,
-                      progress: (v / .69).clamp(0.0, 1.0),
-                    ),
+                    child: v >= .69
+                        ? const RepaintBoundary(child: Greeting(splash: true))
+                        : RepaintBoundary(
+                            child: Greeting(splash: true, progress: v / .69),
+                          ),
                   ),
                 ),
               ),
@@ -403,6 +452,8 @@ class _AccessState extends State<Access> {
     h.update(() {
       if (h.planStep) {
         h.planStep = false;
+      } else if (h.faceStep) {
+        h.faceStep = false;
       } else {
         h.setup = false;
       }
@@ -413,7 +464,7 @@ class _AccessState extends State<Access> {
     if (h.busy || !(form.currentState?.validate() ?? false)) return;
     FocusScope.of(context).unfocus();
     if (create) {
-      h.nextProfile();
+      h.run(h.nextProfile);
       if (scroll.hasClients) scroll.jumpTo(0);
     } else {
       h.run(h.login);
@@ -439,6 +490,19 @@ class _AccessState extends State<Access> {
             : (create ? AutofillHints.email : AutofillHints.username),
       ],
       textInputAction: last ? TextInputAction.done : TextInputAction.next,
+      forceErrorText:
+          i == 0 &&
+              create &&
+              h.duplicateAddress == h.email.text.trim().toLowerCase()
+          ? 'Email already registered. Sign in instead.'
+          : null,
+      onChanged: i == 0
+          ? (_) {
+              if (h.duplicateAddress != null) {
+                h.update(() => h.duplicateAddress = null);
+              }
+            }
+          : null,
       onFieldSubmitted: last ? (_) => next() : null,
       autovalidateMode: AutovalidateMode.onUserInteraction,
       validator: (s) {
@@ -455,6 +519,7 @@ class _AccessState extends State<Access> {
         return null;
       },
       decoration: InputDecoration(
+        errorMaxLines: 2,
         labelText: ['Email', 'Password', 'Confirm password'][i],
         hintText: i == 0
             ? (create ? 'you@example.com' : 'Email or existing username')
@@ -608,14 +673,28 @@ class _AccessState extends State<Access> {
                 icon: const Icon(Icons.arrow_back_rounded),
               ),
               gap(),
-              Expanded(child: meter(h.planStep ? 1 : 2 / 3)),
+              Expanded(
+                child: meter(
+                  h.planStep
+                      ? 1
+                      : h.faceStep
+                      ? 0.75
+                      : 0.5,
+                ),
+              ),
               gap(),
-              label(h.planStep ? '3 / 3' : '2 / 3'),
+              label(
+                h.planStep
+                    ? '4 / 4'
+                    : h.faceStep
+                    ? '3 / 4'
+                    : '2 / 4',
+              ),
             ],
           ),
         if (wide || setup) gap(22),
         TweenAnimationBuilder<double>(
-          key: ValueKey((create, setup, h.planStep)),
+          key: ValueKey((create, setup, h.faceStep, h.planStep)),
           duration: Duration(
             milliseconds: MediaQuery.disableAnimationsOf(context) ? 0 : 380,
           ),
@@ -663,7 +742,9 @@ class _AccessState extends State<Access> {
                   setup
                       ? h.planStep
                             ? 'Your study path'
-                            : 'Make it yours'
+                            : h.faceStep
+                            ? 'Choose your look'
+                            : 'About you'
                       : create
                       ? 'Start learning Japanese'
                       : 'Welcome back',
@@ -673,7 +754,9 @@ class _AccessState extends State<Access> {
                   setup
                       ? h.planStep
                             ? 'Choose how you’ll learn with Yuki.'
-                            : 'Choose a face and a display name.'
+                            : h.faceStep
+                            ? 'Pick an avatar or upload a photo.'
+                            : 'Your birthday stays private.'
                       : create
                       ? 'Get explanations in English, தமிழ் or both.'
                       : 'Sign in to pick up where you left off.',
@@ -681,8 +764,34 @@ class _AccessState extends State<Access> {
               ],
               gap(24),
               if (setup) ...[
-                if (!h.planStep) ...[
-                  h.identity(),
+                if (!h.planStep && !h.faceStep) ...[
+                  input(h.name, 'Display name'),
+                  gap(),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.cake),
+                    title: txt(
+                      h.dob.isEmpty
+                          ? 'Date of birth'
+                          : '${h.dob}  ·  Age ${age(h.dob)}',
+                    ),
+                    onTap: () async {
+                      final now = DateTime.now();
+                      final d = await showDatePicker(
+                        context: context,
+                        firstDate: DateTime(now.year - 120),
+                        lastDate: now,
+                        initialDate:
+                            DateTime.tryParse(h.dob) ?? DateTime(now.year - 18),
+                      );
+                      if (d != null) {
+                        h.update(
+                          () => h.dob = d.toIso8601String().split('T').first,
+                        );
+                      }
+                    },
+                  ),
+                  gap(),
                   TextField(
                     controller: h.handle,
                     autocorrect: false,
@@ -707,6 +816,17 @@ class _AccessState extends State<Access> {
                       return;
                     }
                     FocusScope.of(context).unfocus();
+                    if (scroll.hasClients) scroll.jumpTo(0);
+                    if (h.dob.isEmpty) {
+                      h.toast('Choose your date of birth.');
+                      return;
+                    }
+                    h.update(() => h.faceStep = true);
+                  }),
+                ] else if (!h.planStep) ...[
+                  h.identity(),
+                  gap(),
+                  submit('Continue', () {
                     if (scroll.hasClients) scroll.jumpTo(0);
                     h.update(() => h.planStep = true);
                   }),

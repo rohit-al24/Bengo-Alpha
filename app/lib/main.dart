@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:flutter/services.dart'
+    show HapticFeedback, SystemSound, SystemSoundType, rootBundle;
 import 'dart:ui' as ui;
 import 'package:image_picker/image_picker.dart';
 import 'dart:math' as math;
@@ -25,8 +27,34 @@ part 'players.dart';
 part 'relay.dart';
 part 'custom.dart';
 part 'games.dart';
+part 'voyage.dart';
+part 'arcade.dart';
+part 'awards.dart';
+part 'guides.dart';
 
 typedef Obj = Map<String, dynamic>;
+Obj decodeApiResponse(int status, List<int> bytes) {
+  Object? data;
+  try {
+    data = jsonDecode(utf8.decode(bytes));
+  } on FormatException {
+    // Proxies can return plain text, empty bodies or an HTML error page.
+  }
+  if (status >= 400) {
+    if (data is Obj &&
+        data['error'] is String &&
+        data['error'].trim().isNotEmpty) {
+      throw data['error'];
+    }
+    if (status == 502 || status == 503 || status == 504) {
+      throw 'Service temporarily unavailable ($status). Please try again.';
+    }
+    throw 'Request failed ($status). Please try again.';
+  }
+  if (data is! Obj) throw 'Invalid server response. Please try again.';
+  return data;
+}
+
 const levels = ['N5', 'N4', 'N3', 'N2', 'N1'];
 const languages = ['Both', 'Tamil', 'English'];
 const store = FlutterSecureStorage();
@@ -277,7 +305,13 @@ class Hub extends State<Home> with WidgetsBindingObserver {
   }
 
   bool setup = false, authenticating = false;
-  bool signingUp = true,
+  int playTab = 0, cardPage = 0;
+  String variant = "Classic", typed = "", dob = "", filterCards = "";
+  List<String> parts = [];
+  Obj extra = {}, ruby = {};
+  bool faceStep = false;
+  Obj get board => data["voyage"] ?? {};
+  bool signingUp = false,
       busy = false,
       ready = false,
       revealed = false,
@@ -318,6 +352,9 @@ class Hub extends State<Home> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    rootBundle
+        .loadString("assets/ruby.json")
+        .then((v) => update(() => ruby = jsonDecode(v)));
     restore();
     timer = Timer.periodic(const Duration(milliseconds: 1600), (_) => poll());
   }
@@ -346,6 +383,8 @@ class Hub extends State<Home> with WidgetsBindingObserver {
 
   bool offline = false;
   int pathVisit = 0;
+  final guideMemory = <String, String>{};
+  int guideRequest = 0;
   String track = "word";
   int? newlyOpened;
   Future<void> restore() async {
@@ -386,6 +425,8 @@ class Hub extends State<Home> with WidgetsBindingObserver {
         kIsWeb &&
         Uri.base.queryParameters['inbox'] == '1') {
       openInbox();
+    } else if (mounted && !offline && data.isNotEmpty) {
+      unawaited(firstGuide('Today'));
     }
   }
 
@@ -412,7 +453,9 @@ class Hub extends State<Home> with WidgetsBindingObserver {
           await (body == null
                   ? http.get(dest, headers: headers)
                   : http.post(dest, headers: headers, body: jsonEncode(body)))
-              .timeout(const Duration(seconds: 80));
+              .timeout(Duration(seconds: path == 'tutor' ? 15 : 80));
+    } on TimeoutException {
+      throw 'The server took too long. Please try again.';
     } on http.ClientException {
       throw 'Could not connect. Check your connection and try again.';
     }
@@ -422,8 +465,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       await store.delete(key: 'token');
       if (mounted) setState(() {});
     }
-    final out = jsonDecode(utf8.decode(res.bodyBytes)) as Obj;
-    if (res.statusCode >= 400) throw out['error'] ?? 'Please retry.';
+    final out = decodeApiResponse(res.statusCode, res.bodyBytes);
     if (out['serverTime'] != null) {
       serverOffset = out['serverTime'] - DateTime.now().millisecondsSinceEpoch;
     }
@@ -539,6 +581,8 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       note = '';
       revision++;
     });
+    if (p == 'Certificates' || p == 'Path') unawaited(loadAwards(p));
+    if (p == 'Play' && playTab == 1) unawaited(firstGuide('Play'));
   }
 
   void tab(String p) {
@@ -562,11 +606,24 @@ class Hub extends State<Home> with WidgetsBindingObserver {
   }
 
   void back() {
+    if (page == "Room" && mini.containsKey(room['type']) || page == "Scene") {
+      tab("Play");
+      return;
+    }
+    if (page == 'Stamps' || page == 'Certificates') {
+      go('Passport');
+      return;
+    }
+    if (page == "Collection" || page == "Shop") {
+      go("Passport");
+      return;
+    }
     if (page == 'Inbox') {
       tab(inboxBack);
       return;
     }
     if ([
+      'Circles',
       'Chat',
       'Room',
       'Create',
@@ -608,6 +665,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
         'password': password.text,
         if (signingUp) ...{
           'username': handle.text.trim(),
+          if (dob.isNotEmpty) 'dob': dob,
           'confirmPassword': confirm.text,
           ...prefs,
         },
@@ -623,16 +681,23 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       setup = false;
       go('Today');
       celebrate('welcome');
+      unawaited(firstGuide('Today', welcome: true));
     } catch (e) {
-      setup = signingUp;
-      planStep = false;
+      if (signingUp && e.toString().contains('already registered')) {
+        duplicateAddress = email.text.trim().toLowerCase();
+        setup = false;
+      } else {
+        setup = signingUp;
+      }
+      faceStep = planStep = false;
       rethrow;
     } finally {
       update(() => authenticating = false);
     }
   }
 
-  void nextProfile() {
+  String? duplicateAddress;
+  Future<void> nextProfile() async {
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email.text.trim())) {
       toast('Enter a valid email address.');
       return;
@@ -645,10 +710,23 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       toast('Passwords must match.');
       return;
     }
-    FocusScope.of(context).unfocus();
+    final address = email.text.trim().toLowerCase();
+    try {
+      await api('check-email', {'email': address});
+    } catch (e) {
+      if (e.toString().contains('already registered')) {
+        update(() => duplicateAddress = address);
+        return;
+      }
+      rethrow;
+    }
+    if (!mounted || !signingUp || address != email.text.trim().toLowerCase()) {
+      return;
+    }
     update(() {
+      duplicateAddress = null;
       setup = true;
-      planStep = false;
+      planStep = faceStep = false;
     });
   }
 
@@ -662,6 +740,23 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     title('My profile'),
     gap(),
     profileBanner(),
+    gap(),
+    galleryLink(),
+    certLink(),
+    gap(),
+    if (me["dob"] != null) sub("Born ${me['dob']}  ·  Age ${age(me['dob'])}"),
+    tile(
+      'My passport',
+      'Stamps, skills and collectibles',
+      Icons.auto_stories,
+      () => go('Passport'),
+    ),
+    tile(
+      'Yuki • ${me["coach"] ?? "Free talk"}',
+      'Mode and interests',
+      Icons.graphic_eq,
+      coachSettings,
+    ),
     gap(18),
     panel([label('Profile picture'), gap(), identity()]),
     gap(18),
@@ -753,6 +848,15 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     final i = tabs.indexOf(page), root = i >= 0 || authNeeded;
     final children = switch (page) {
       'Today' => today(),
+      'Circles' => circles(),
+      'Stamps' => stampBook(),
+      'Certificates' => certificateBook(),
+      'Passport' => passport(),
+      'Shop' => shop(),
+      'Collection' => collection(),
+      'League' => league(),
+      'Scene' => sceneView(),
+      'Missions' => missions(),
       'Path' => <Widget>[],
       'Cards' => cards(),
       'Bank' => bankScreen(),
@@ -869,7 +973,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
                                             go('Profile');
                                           },
                                     tooltip: 'Profile',
-                                    icon: portrait(me, 38),
+                                    icon: framed(me, 36),
                                   ),
                                 ],
                               ],

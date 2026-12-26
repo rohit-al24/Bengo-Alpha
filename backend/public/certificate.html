@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>BenGo · Certificate</title>
+    <style>
+      body {
+        margin: 0;
+        text-align: center;
+        font: 16px system-ui;
+        background: #f5f2ff;
+        color: #25194d;
+      }
+      main {
+        max-width: 960px;
+        margin: auto;
+        padding: 26px 14px;
+      }
+      h1 {
+        margin: 4px 0 22px;
+        font-size: clamp(22px, 5vw, 32px);
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        height: 61vh;
+        border: 0;
+        border-radius: 16px;
+        background: #fff;
+        box-shadow: 0 12px 32px #2911761f;
+      }
+      a,
+      button {
+        font: 600 15px system-ui;
+        padding: 12px 20px;
+        display: inline-block;
+        color: white;
+        background: #5736ca;
+        border: 0;
+        border-radius: 14px;
+        margin: 6px;
+        text-decoration: none;
+        cursor: pointer;
+      }
+      button {
+        background: #25194d;
+      }
+      small {
+        font-weight: bold;
+        color: #6951c0;
+      }
+      p {
+        font-size: 14px;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        main {
+          animation: arrive 0.6s ease-out;
+        }
+        @keyframes arrive {
+          from {
+            opacity: 0;
+            transform: translateY(38px) scale(0.95);
+          }
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <small>B E N G O</small>
+      <h1>Certificate unlocked</h1>
+      <iframe src="?pdf=view" title="Your certificate"></iframe>
+      <p>Save a copy now. This private link expires in 10 minutes.</p>
+      <a href="?pdf=save" download>Save PDF</a
+      ><a href="?pdf=view" target="_blank" rel="noopener">Open PDF</a
+      ><button id="share">Share</button>
+      <p id="status" role="status"></p>
+    </main>
+    <script src="/certificate.js"></script>
+  </body>
+</html>

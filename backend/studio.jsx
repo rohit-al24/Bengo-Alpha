@@ -1,6 +1,432 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 
+const gameNames = {
+  slash: "Samurai Slash",
+  train: "Tokyo Train Rush",
+  ramen: "Ramen House",
+  builder: "Sentence Builder",
+  sound: "Sound Hunter",
+  castle: "Kanji Castle",
+  detective: "Grammar Detective",
+  type: "Type It",
+  scene: "Scenes",
+  raid: "Dragon Raid",
+  royale: "Battle Royale",
+};
+const guide = {
+  slash: "Japanese prompt and meanings. Each solo turn lasts 12 seconds.",
+  train:
+    "Use a Japanese announcement for audio. Choices can be platforms, times or destinations.",
+  ramen:
+    "Enter a customer's order in Japanese and the matching dish or quantity.",
+  builder:
+    "Enter the translation. Separate Japanese tiles in the correct order with /, for example 私は/水を/飲みます.",
+  sound:
+    "Enter a Japanese word or reading to play aloud and meanings as choices.",
+  castle:
+    "Enter components such as 日 ＋ 月 and the resulting kanji. Include kana above components and answers.",
+  detective:
+    "Use a sentence with a gap, a matching pattern and plausible alternatives.",
+  type: "Enter a meaning and the Japanese answer. Kana also accepts romaji. Alternatives are used for multiplayer choices.",
+  scene:
+    "Group independent role-play tasks by topic. Give a goal, a Japanese line, natural replies and a tip. Lost luggage keeps its chapter order.",
+  raid: "Cooperative mixed deck. Add exclusive boss questions here. The rest comes from Arcade, Scenes and vocabulary.",
+  royale:
+    "Add exclusive battle questions. Battles also draw from eligible Arcade, Scenes and course pools.",
+};
+function GameLibrary({ api, admin, game, pick }) {
+  const [level, filter] = useState(""),
+    [query, search] = useState(""),
+    [rows, fill] = useState([]),
+    [rounds, count] = useState(6),
+    [xp, setXP] = useState(5),
+    [form, edit] = useState(null),
+    [draft, setDraft] = useState(""),
+    [message, note] = useState(""),
+    [busy, lock] = useState(false),
+    [topic, change] = useState("");
+  const scene = game === "scene",
+    castle = game === "castle",
+    builder = game === "builder",
+    type = game === "type",
+    base = level || "N5";
+  const load = async () => {
+    const result = await api("admin/arcade?game=" + game + "&level=" + level);
+    fill(result.rows);
+    count(result.rounds);
+    setXP(result.xp);
+  };
+  async function work(fn) {
+    lock(true);
+    note("");
+    try {
+      await fn();
+    } catch (e) {
+      note(e.message);
+    } finally {
+      lock(false);
+    }
+  }
+  useEffect(() => {
+    edit(null);
+    setDraft("");
+    fill([]);
+    search("");
+    change("");
+    work(load);
+  }, [game, level]);
+  async function save(body) {
+    await api("admin/arcade", { game, ...body });
+    await load();
+    edit(null);
+    setDraft("");
+    note("Saved. New rounds will use these changes.");
+  }
+  const visible = rows.filter(
+    (r) =>
+      (!topic || r.topic === topic) &&
+      [r.prompt, r.answer, r.cue, r.topic]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+  );
+  const field = (name, title, required = true) => (
+    <label>
+      {title}
+      <input
+        required={required}
+        value={form[name] || ""}
+        onChange={(e) => edit({ ...form, [name]: e.target.value })}
+      />
+    </label>
+  );
+  return (
+    <div className="box arcadeLibrary">
+      <fieldset disabled={busy}>
+        <div className="pair">
+          <label>
+            Game
+            <select value={game} onChange={(e) => pick(e.target.value)}>
+              {Object.entries(gameNames).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Level
+            <select value={level} onChange={(e) => filter(e.target.value)}>
+              <option value="">All levels</option>
+              {levels.map((l) => (
+                <option key={l}>{l}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p>
+          {guide[game]}{" "}
+          {["slash", "type", "sound", "detective"].includes(game) &&
+            "Empty slots use the existing vocabulary or grammar bank."}
+        </p>
+        <form
+          className="gameTools"
+          onSubmit={(e) => {
+            e.preventDefault();
+            work(() =>
+              save({
+                rounds: Number(rounds),
+                ...(game === "royale" ? {} : { xp: Number(xp) }),
+              }),
+            );
+          }}
+        >
+          <label>
+            {scene ? "Max tasks per topic" : "Rounds per game"} · all levels
+            <input
+              type="number"
+              min={game === "royale" ? 12 : 1}
+              max="30"
+              required
+              value={rounds}
+              onChange={(e) => count(e.target.value)}
+            />
+          </label>
+          {game !== "royale" && (
+            <label>
+              XP per perfect {scene ? "scene" : "round"}
+              <input
+                type="number"
+                required
+                min="0"
+                max="1000"
+                value={xp}
+                onChange={(e) => setXP(e.target.value)}
+              />
+            </label>
+          )}
+          <button className="light" disabled={busy || !!form || !!draft}>
+            Save settings
+          </button>
+        </form>
+        <div className="gameTools">
+          <label>
+            Find a prompt
+            <input
+              type="search"
+              placeholder="Search library"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+            />
+          </label>
+          {scene && (
+            <label>
+              Topic
+              <select value={topic} onChange={(e) => change(e.target.value)}>
+                <option value="">All topics</option>
+                {[...new Set(rows.map((r) => r.topic))].map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            onClick={() => {
+              setDraft("");
+              edit({
+                topic: topic === "Lost luggage" ? "" : topic,
+                level: base,
+                enabled: true,
+                others: [],
+              });
+            }}
+          >
+            + Add {scene ? "task" : "question"}
+          </button>
+          <button
+            className="light"
+            onClick={() => {
+              edit(null);
+              setDraft(
+                JSON.stringify(
+                  [
+                    {
+                      level: base,
+                      topic: scene ? "Festival" : "",
+                      prompt: "",
+                      answer: "",
+                      others: builder || type ? [] : ["", ""],
+                      kana: "",
+                      cue: "",
+                      hint: "",
+                    },
+                  ],
+                  null,
+                  2,
+                ),
+              );
+            }}
+          >
+            Import JSON
+          </button>
+          {admin && scene && (
+            <button
+              onClick={() => {
+                const name = window.prompt(
+                  "Topic for four " + base + " tasks. Review before saving.",
+                  topic === "Lost luggage" ? "" : topic,
+                );
+                if (name?.trim())
+                  work(async () => {
+                    const res = await api("admin/arcade/draft", {
+                      level: base,
+                      topic: name.trim(),
+                    });
+                    edit(null);
+                    setDraft(JSON.stringify(res.rows, null, 2));
+                    note("Draft only. Review and edit, then publish.");
+                  });
+              }}
+            >
+              Draft with AI · {base}
+            </button>
+          )}
+        </div>
+        <p role="status">{busy ? "Working…" : message}</p>
+        {draft && (
+          <section>
+            <label>
+              Review rows · maximum 200
+              <textarea
+                rows={14}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+            </label>
+            <button
+              onClick={() => work(() => save({ rows: JSON.parse(draft) }))}
+            >
+              Publish rows
+            </button>{" "}
+            <button className="light" onClick={() => setDraft("")}>
+              Cancel
+            </button>
+          </section>
+        )}
+        {form && (
+          <form
+            className="gameEdit"
+            onSubmit={(e) => {
+              e.preventDefault();
+              work(() =>
+                save({
+                  rows: [
+                    {
+                      ...form,
+                      others: form.others.map((v) => v.trim()).filter(Boolean),
+                    },
+                  ],
+                }),
+              );
+            }}
+          >
+            <h3>
+              {form.id ? "Edit" : "New"} · {gameNames[game]}
+            </h3>
+            <div className="pair">
+              <label>
+                Level
+                <select
+                  value={form.level}
+                  disabled={!!form.chapter}
+                  onChange={(e) => edit({ ...form, level: e.target.value })}
+                >
+                  {levels.map((l) => (
+                    <option key={l}>{l}</option>
+                  ))}
+                </select>
+              </label>
+              {scene && !form.chapter ? (
+                field("topic", "Topic")
+              ) : (
+                <label>
+                  Availability
+                  <select
+                    disabled={!!form.chapter}
+                    value={form.enabled ? "Live" : "Hidden"}
+                    onChange={(e) =>
+                      edit({ ...form, enabled: e.target.value === "Live" })
+                    }
+                  >
+                    <option>Live</option>
+                    <option>Hidden</option>
+                  </select>
+                </label>
+              )}
+            </div>
+            {scene && field("cue", "Goal in English")}
+            {field(
+              "prompt",
+              scene ? "Japanese dialogue" : castle ? "Components" : "Prompt",
+            )}
+            {(castle || type) &&
+              field(
+                "kana",
+                castle
+                  ? "Component readings · separate with ＋"
+                  : "Accepted kana",
+                castle,
+              )}
+            {field(
+              "answer",
+              builder
+                ? "Ordered tiles separated by /"
+                : form.chapter === 2
+                  ? "First route"
+                  : "Correct answer",
+            )}
+            {castle && field("cue", "Reading of the correct kanji")}
+            {!builder && (
+              <label>
+                {form.chapter === 2
+                  ? "Second route, then one wrong reply"
+                  : "Incorrect choices · one per line, up to three"}
+                <textarea
+                  rows="3"
+                  required={!type}
+                  value={form.others.join("\n")}
+                  onChange={(e) =>
+                    edit({ ...form, others: e.target.value.split("\n") })
+                  }
+                />
+              </label>
+            )}
+            {scene && field("hint", "Explanation", false)}
+            <button>Save question</button>{" "}
+            <button className="light" type="button" onClick={() => edit(null)}>
+              Cancel
+            </button>
+          </form>
+        )}
+        <h3>
+          {visible.length} library rows ·{" "}
+          {visible.filter((r) => r.enabled).length} live
+        </h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Level</th>
+              <th>Prompt</th>
+              <th>Answer</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((r) => (
+              <tr key={r.id}>
+                <td>{r.level}</td>
+                <td>
+                  <small>
+                    {r.topic}
+                    {r.chapter ? " · " + r.chapter : ""}
+                  </small>
+                  <div>{r.prompt}</div>
+                </td>
+                <td>{r.answer}</td>
+                <td>
+                  <button
+                    className="light"
+                    onClick={() => {
+                      edit(r);
+                      setDraft("");
+                      window.scrollTo({ top: 160, behavior: "smooth" });
+                    }}
+                  >
+                    Edit
+                  </button>
+                  {!r.chapter && (
+                    <button
+                      className="light"
+                      onClick={() =>
+                        work(() =>
+                          save({ rows: [{ ...r, enabled: !r.enabled }] }),
+                        )
+                      }
+                    >
+                      {r.enabled ? "Hide" : "Publish"}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </fieldset>
+    </div>
+  );
+}
+
 const names = {
   openai: "OpenAI",
   groq: "Groq",
@@ -62,7 +488,12 @@ function Editor({ item, close, save, busy, error }) {
             ...data,
             id: item.id,
             kind: item.kind,
-            active: data.active === "Active",
+            active: person
+              ? e.currentTarget.elements.active.checked
+              : data.active === "Active",
+            ...(person
+              ? { aiAccess: e.currentTarget.elements.aiAccess.checked }
+              : {}),
           });
         }}
       >
@@ -71,12 +502,35 @@ function Editor({ item, close, save, busy, error }) {
         </h2>
         <div className="pair">
           {input("level", "Level", false, levels)}
-          <Field
-            name="active"
-            label="Status"
-            options={["Active", "Hidden"]}
-            value={item.active ? "Active" : "Hidden"}
-          />
+          {person ? (
+            <div>
+              {[
+                ["active", "Active account"],
+                ["aiAccess", "AI access"],
+              ].map(([k, v]) => (
+                <label
+                  key={k}
+                  style={{ display: "flex", gap: 10, alignItems: "center" }}
+                >
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    name={k}
+                    style={{ width: 24, height: 24, accentColor: "#6540dc" }}
+                    defaultChecked={!!item[k]}
+                  />
+                  {v}
+                </label>
+              ))}
+            </div>
+          ) : (
+            <Field
+              name="active"
+              label="Status"
+              options={["Active", "Hidden"]}
+              value={item.active ? "Active" : "Hidden"}
+            />
+          )}
         </div>
         {person ? (
           <>
@@ -88,7 +542,11 @@ function Editor({ item, close, save, busy, error }) {
               "Tamil",
             ])}
             {input("zone", "Time zone")}
-            {input("role", "Role", false, ["student", "editor", "admin"])}
+            {input("role", "Studio role", false, [
+              "student",
+              "editor",
+              "admin",
+            ])}
           </>
         ) : (
           <>
@@ -257,6 +715,7 @@ function QuestionBank({ api, data }) {
   const lessons = data.lessons.filter((l) =>
     data.content.some((c) => c.lesson === l.id && c.active),
   );
+  const [draw, setDraw] = useState(10);
   const [lesson, choose] = useState(lessons[0]?.id),
     [value, write] = useState(""),
     [note, setNote] = useState(""),
@@ -266,6 +725,7 @@ function QuestionBank({ api, data }) {
     .map((c) => c.jp);
   useEffect(() => {
     if (!lesson) return;
+    setDraw(lessons.find((l) => l.id === lesson)?.draw ?? 10);
     let alive = true;
     setLoading(true);
     setNote("");
@@ -288,6 +748,8 @@ function QuestionBank({ api, data }) {
   async function save() {
     try {
       const questions = JSON.parse(value);
+      if (!Number.isInteger(draw) || draw < 1 || draw > 500)
+        throw Error("Choose 1–500 questions.");
       if (!Array.isArray(questions)) throw new Error("Use a JSON array.");
       if (
         !confirm(
@@ -298,7 +760,8 @@ function QuestionBank({ api, data }) {
       )
         return;
       setLoading(true);
-      const result = await api("admin/grammar", { lesson, questions });
+      const result = await api("admin/grammar", { lesson, questions, draw });
+      lessons.find((l) => l.id === lesson).draw = draw;
       setNote(result.count + " questions saved");
     } catch (e) {
       setNote(e.message);
@@ -320,11 +783,21 @@ function QuestionBank({ api, data }) {
           ))}
         </select>
       </label>
+      <label>
+        Random questions per test
+        <input
+          type="number"
+          min="1"
+          max="500"
+          value={draw || ""}
+          onChange={(e) => setDraw(Number(e.target.value))}
+        />
+      </label>
       <p>Patterns · {patterns.join("　")}</p>
       <p className="sub">
-        Each test draws up to 10 random questions. Use an exact pattern and 2–4
-        choices. Answer 1 means the first choice. An empty list clears this pool
-        and uses pattern matching.
+        Tests draw up to {draw} different questions, limited by the available
+        pool. Use an exact pattern and 2–4 choices. Answer 1 means the first
+        choice. An empty list clears this pool and uses pattern matching.
       </p>
       <details>
         <summary>JSON example</summary>
@@ -573,6 +1046,14 @@ function Connection({ ai, save, test, busy, api }) {
           another provider.
         </p>
       )}
+      {ai.provider === "gemini" &&
+        ai.model === "gemini-3.5-flash" &&
+        ai.speech === ai.model && (
+          <p className="sub">
+            Yuki voice tries Gemini 3.5 Flash-Lite first for faster multilingual
+            replies. Other features keep the saved model.
+          </p>
+        )}
       {ai.configured && (
         <p className="sub">
           Saved · {names[ai.provider]} · {ai.model} ·{" "}
@@ -621,7 +1102,350 @@ function Connection({ ai, save, test, busy, api }) {
   );
 }
 
+function SavedDesign({ api, group, refresh }) {
+  const [sample, setSample] = useState(""),
+    [pdf, setPdf] = useState(""),
+    [status, note] = useState(""),
+    [busy, lock] = useState(false);
+  useEffect(
+    () => () => {
+      if (sample) URL.revokeObjectURL(sample);
+    },
+    [sample],
+  );
+  async function inspect(file) {
+    lock(true);
+    note("");
+    setSample("");
+    setPdf("");
+    try {
+      let next = "";
+      if (file) {
+        if (file.size > 5242880) throw Error("Use a PDF up to 5 MB.");
+        next = await new Promise((ok, no) => {
+          const r = new FileReader();
+          r.onload = () => ok(r.result.split(",")[1]);
+          r.onerror = () => no(Error("Cannot read file."));
+          r.readAsDataURL(file);
+        });
+      }
+      const result = await api("admin/certifications", {
+        id: group.id,
+        preview: true,
+        ...(file ? { pdf: next } : {}),
+      });
+      setSample(
+        URL.createObjectURL(
+          new Blob(
+            [Uint8Array.from(atob(result.pdf), (c) => c.charCodeAt(0))],
+            { type: "application/pdf" },
+          ),
+        ),
+      );
+      setPdf(next);
+    } catch (e) {
+      note(e.message);
+    } finally {
+      lock(false);
+    }
+  }
+  async function replace() {
+    lock(true);
+    try {
+      await api("admin/certifications", {
+        id: group.id,
+        edition: group.edition,
+        pdf,
+      });
+      setPdf("");
+      setSample("");
+      await refresh();
+      note("Design updated. Learners keep their progress.");
+    } catch (e) {
+      note(e.message);
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <fieldset className="savedDesign" disabled={busy}>
+      <div className="designActions">
+        <button className="light" onClick={() => inspect()}>
+          Preview saved PDF
+        </button>
+        <label>
+          Replace PDF
+          <input
+            type="file"
+            accept="application/pdf"
+            onChange={(e) => {
+              const f = e.target.files[0];
+              e.target.value = "";
+              if (f) inspect(f);
+            }}
+          />
+        </label>
+      </div>
+      <div role="status">{busy ? "Preparing PDF…" : status}</div>
+      {sample && (
+        <>
+          <strong>{pdf ? "New design preview" : "Saved design"}</strong>
+          <iframe title={group.title + " preview"} src={sample} />
+          {pdf && <button onClick={replace}>Save new design</button>}
+          <button
+            className="light"
+            onClick={() => {
+              setSample("");
+              setPdf("");
+            }}
+          >
+            {pdf ? "Cancel" : "Close preview"}
+          </button>
+        </>
+      )}
+    </fieldset>
+  );
+}
+function Certifications({ api }) {
+  const [data, set] = useState({ lessons: [], sets: [] }),
+    [level, filter] = useState("N5"),
+    [ids, select] = useState([]),
+    [field, mode] = useState("name"),
+    [title, name] = useState(""),
+    [file, attach] = useState(null),
+    [message, note] = useState(""),
+    [busy, lock] = useState(false),
+    [preview, show] = useState("");
+  const refresh = async () => set(await api("admin/certifications"));
+  async function work(fn) {
+    lock(true);
+    note("");
+    try {
+      await fn();
+    } catch (e) {
+      note(e.message);
+    } finally {
+      lock(false);
+    }
+  }
+  useEffect(() => {
+    work(refresh);
+  }, []);
+  useEffect(
+    () => () => {
+      if (preview) URL.revokeObjectURL(preview);
+    },
+    [preview],
+  );
+  const groups = {};
+  for (const l of data.lessons.filter((l) => l.level === level))
+    (groups[l.number] ??= {})[l.kind] = l;
+  function toggle(items) {
+    const keys = items.filter(Boolean).map((l) => l.id);
+    select(
+      keys.every((k) => ids.includes(k))
+        ? ids.filter((k) => !keys.includes(k))
+        : [...new Set([...ids, ...keys])],
+    );
+  }
+  async function submit(test) {
+    if (!ids.length || !title.trim() || !file)
+      throw Error("Enter a title, select lessons and upload a PDF.");
+    if (file.size > 5242880) throw Error("Use a PDF up to 5 MB.");
+    const pdf = await new Promise((ok, no) => {
+      const r = new FileReader();
+      r.onload = () => ok(r.result.split(",")[1]);
+      r.onerror = no;
+      r.readAsDataURL(file);
+    });
+    const result = await api("admin/certifications", {
+      ids,
+      field,
+      title,
+      pdf,
+      preview: test,
+    });
+    if (test) {
+      show(
+        URL.createObjectURL(
+          new Blob(
+            [Uint8Array.from(atob(result.pdf), (c) => c.charCodeAt(0))],
+            { type: "application/pdf" },
+          ),
+        ),
+      );
+      note("Sample ready. Check the placement before publishing.");
+    } else {
+      await refresh();
+      show("");
+      select([]);
+      name("");
+      note("Published. Existing test completions count.");
+    }
+  }
+  return (
+    <div className="box certs">
+      <fieldset disabled={busy}>
+        <h2>New certificate</h2>
+        <div className="pair">
+          <label>
+            Certificate title
+            <input
+              value={title}
+              onChange={(e) => name(e.target.value)}
+              placeholder="Tokyo · First steps"
+            />
+          </label>
+          <label>
+            Print on certificate
+            <select
+              value={field}
+              onChange={(e) => {
+                mode(e.target.value);
+                show("");
+              }}
+            >
+              <option value="name">Display name</option>
+              <option value="username">Username</option>
+            </select>
+          </label>
+        </div>
+        <p>
+          Upload one PDF page up to 5 MB. Put one selectable{" "}
+          <code>&lt;NAME&gt;</code> in a separate horizontal text box on a plain
+          background. Leave room on both sides for long names.{" "}
+          <a href="/BenGo-template.pdf" download>
+            Download sample
+          </a>
+        </p>
+        <input
+          type="file"
+          accept="application/pdf"
+          onChange={(e) => {
+            attach(e.target.files[0]);
+            show("");
+          }}
+        />
+        <h3>Required tests · {ids.length} selected</h3>
+        <p>
+          Every selected test must be finished. Selections stay checked across
+          levels.
+        </p>
+        <div className="pair">
+          <select value={level} onChange={(e) => filter(e.target.value)}>
+            {levels.map((l) => (
+              <option key={l}>{l}</option>
+            ))}
+          </select>
+          <button className="light" onClick={() => select([])}>
+            Clear all levels
+          </button>
+        </div>
+        <div className="lessonChoices">
+          <table>
+            <thead>
+              <tr>
+                <th>Lesson</th>
+                {["word", "grammar", "kanji"].map((k) => (
+                  <th key={k}>
+                    <button
+                      className="light"
+                      onClick={() =>
+                        toggle(Object.values(groups).map((g) => g[k]))
+                      }
+                    >
+                      {k === "word" ? "Vocabulary" : k}
+                    </button>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(groups).map(([n, g]) => (
+                <tr key={n}>
+                  <td>
+                    <button
+                      className="light"
+                      onClick={() => toggle(Object.values(g))}
+                    >
+                      {level} · {n} · {Object.values(g)[0].title}
+                    </button>
+                  </td>
+                  {["word", "grammar", "kanji"].map((k) => (
+                    <td key={k}>
+                      {g[k] ? (
+                        <input
+                          type="checkbox"
+                          aria-label={level + " " + n + " " + k}
+                          title={g[k].title}
+                          checked={ids.includes(g[k].id)}
+                          onChange={() => toggle([g[k]])}
+                        />
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p role="status">{busy ? "Working…" : message}</p>
+        <button className="light" onClick={() => work(() => submit(true))}>
+          Check PDF & preview
+        </button>{" "}
+        <button disabled={!preview} onClick={() => work(() => submit(false))}>
+          Publish certificate
+        </button>
+        {preview && <iframe title="Sample certificate" src={preview} />}
+        <h2>Certificate sets</h2>
+        {data.sets.map((x) => (
+          <section key={x.id}>
+            <div className="certRow">
+              <div>
+                <strong>{x.title}</strong>
+                <p>
+                  {x.ids.length} tests ·{" "}
+                  {x.field === "name" ? "Display name" : "Username"} ·{" "}
+                  {x.issued} issued
+                </p>
+                <details>
+                  <summary>Requirements</summary>
+                  {data.lessons
+                    .filter((l) => x.ids.includes(l.id))
+                    .map((l) => (
+                      <div key={l.id}>
+                        {l.level} · {l.number} · {l.kind} · {l.title}
+                      </div>
+                    ))}
+                </details>
+              </div>
+              <button
+                className="light"
+                onClick={() =>
+                  work(async () => {
+                    await api("admin/certifications", {
+                      id: x.id,
+                      active: !x.active,
+                    });
+                    await refresh();
+                  })
+                }
+              >
+                {x.active ? "Archive" : "Republish"}
+              </button>
+            </div>
+            <SavedDesign api={api} group={x} refresh={refresh} />
+          </section>
+        ))}
+      </fieldset>
+    </div>
+  );
+}
+
 function Studio() {
+  const [game, pick] = useState("train");
   const [saved, bump] = useState(0);
   const [data, set] = useState(null),
     [view, tab] = useState("Vocabulary"),
@@ -676,7 +1500,7 @@ function Studio() {
     e.preventDefault();
     const fields = values(e.currentTarget);
     run(async () => {
-      const result = await api("login", fields);
+      const result = await api("studio/login", fields);
       if (result.user.role === "student")
         throw Error("A staff account is required.");
       sessionStorage.bengo = result.token;
@@ -696,7 +1520,8 @@ function Studio() {
     "Vocabulary",
     "Grammar",
     "Question bank",
-    ...(data?.ai ? ["People", "Rooms", "AI settings"] : []),
+    "Arcade & scenes",
+    ...(data?.ai ? ["Certifications", "People", "Rooms", "AI settings"] : []),
   ];
   const library = tabs.slice(0, 2).includes(view);
   const list = !data
@@ -734,7 +1559,7 @@ function Studio() {
             {brand}
             <h1>Staff sign in</h1>
             <p className="sub">Manage your Japanese learning space.</p>
-            <Field name="username" label="Username" />
+            <Field name="username" label="Email or username" />
             <Field name="password" label="Password" type="password" />
             <button disabled={busy}>Sign in to Studio →</button>
           </form>
@@ -745,17 +1570,32 @@ function Studio() {
             {brand}
             <nav>
               {tabs.map((t) => (
-                <button
-                  disabled={busy}
-                  key={t}
-                  className={view === t ? "chosen" : ""}
-                  onClick={() => {
-                    tab(t);
-                    run(load);
-                  }}
-                >
-                  {t}
-                </button>
+                <React.Fragment key={t}>
+                  <button
+                    disabled={busy}
+                    key={t}
+                    className={view === t ? "chosen" : ""}
+                    onClick={() => {
+                      tab(t);
+                      run(load);
+                    }}
+                  >
+                    {t}
+                  </button>
+                  {view === t && t === "Arcade & scenes" && (
+                    <section className="gamesNav">
+                      {Object.entries(gameNames).map(([k, name]) => (
+                        <button
+                          key={k}
+                          className={game === k ? "chosen" : ""}
+                          onClick={() => pick(k)}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </section>
+                  )}
+                </React.Fragment>
               ))}
             </nav>
             <footer>
@@ -786,15 +1626,27 @@ function Studio() {
                 Sign out
               </button>
             </header>
-            <div className="stats">
-              {stats.map(([title, count]) => (
-                <div key={title} className="box">
-                  <small>{title}</small>
-                  <strong>{count}</strong>
-                </div>
-              ))}
-            </div>
-            {view === "Question bank" ? (
+            {view !== "Certifications" && view !== "Arcade & scenes" && (
+              <div className="stats">
+                {stats.map(([title, count]) => (
+                  <div key={title} className="box">
+                    <small>{title}</small>
+                    <strong>{count}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+            {view === "Certifications" ? (
+              <Certifications api={api} />
+            ) : view === "Arcade & scenes" ? (
+              <GameLibrary
+                game={game}
+                pick={pick}
+                key={game}
+                api={api}
+                admin={!!data.ai}
+              />
+            ) : view === "Question bank" ? (
               <QuestionBank data={data} api={api} />
             ) : view === "AI settings" ? (
               <Connection

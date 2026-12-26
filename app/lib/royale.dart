@@ -192,7 +192,7 @@ Widget rules() => ExpansionTile(
       ),
       (
         Icons.emoji_events_rounded,
-        'Last survivor wins. After 12 rounds, hearts, points and correct answers decide. Exact ties share the win. You need a correct answer to win.',
+        'Last survivor wins. After the final round, hearts, points and correct answers decide. Exact ties share the win. You need a correct answer to win.',
       ),
       (
         Icons.stars_rounded,
@@ -334,6 +334,25 @@ extension Royale on Hub {
               : const Icon(Icons.schedule),
         ),
       gap(),
+      if (host) ...[
+        dropdown('Battle mode', variant, const [
+          'Classic',
+          'Teams',
+          'Sudden death',
+          'Ranked',
+          'Tournament',
+        ], (v) => update(() => variant = v)),
+        gap(6),
+        sub(switch (variant) {
+          'Teams' =>
+            'Even teams. Surviving hearts break the tie before points.',
+          'Sudden death' => 'One heart and no shields.',
+          'Tournament' => 'Lowest survivor drops every three rounds.',
+          'Ranked' => 'Correct answers contribute to the weekly league.',
+          _ => 'Five in a row earns a 100 point bonus.',
+        }),
+        gap(),
+      ],
       if (host)
         action(
           joined ? 'Start battle' : 'Waiting for friends',
@@ -343,6 +362,7 @@ extension Royale on Hub {
                   room = await api('start', {
                     'id': room['id'],
                     'levels': picked,
+                    'variant': variant,
                   });
                 })
               : null,
@@ -415,7 +435,7 @@ extension Royale on Hub {
           arenaBanner("Get ready  ·  ${r['range'].join('  ')}"),
           gap(),
           sub(
-            'Four hearts. Lock one answer before the clock runs out. The timer keeps running if you leave.',
+            "${r['variant'] ?? 'Classic'} · Lock an answer before time runs out. The clock continues if you leave.",
           ),
         ] else if (phase == 'reveal') ...[
           if (out != null) ...[impact(self, out, portrait(self, 72)), gap(10)],
@@ -436,7 +456,11 @@ extension Royale on Hub {
                   if (out['blocked']) 'Shield blocked a hit',
                   if (out['hit'] != null)
                     "Knife sent to ${players.firstWhere((p) => p['uid'] == out['hit'])['name']}",
-                  if (self['combo'] > 0 && self['combo'] % 2 == 0)
+                  if (self['combo'] > 0 && self['combo'] % 5 == 0)
+                    'Power surge +100',
+                  if (self['shield'] &&
+                      self['combo'] > 0 &&
+                      self['combo'] % 2 == 0)
                     'Shield earned',
                   if (self['combo'] > 0 && self['combo'] % 3 == 0)
                     'Knife ready',
@@ -453,22 +477,34 @@ extension Royale on Hub {
             txt(item['jp'], 25),
             txt(item['kana'], 16, jade),
             gap(6),
-            txt(meaning(item)),
+            txt(
+              kind == 'arcade' || item['source'] != null
+                  ? item['en']
+                  : meaning(item),
+            ),
           ], color: out?['correct'] == true ? mint : butter),
         ] else if (play) ...[
           if (!alive) ...[label('Spectating • You’re out'), gap(6)],
           if (n >= 10) txt('Final storm • misses cost 2 HP', 14, red),
           panel([
             label(
-              "${q['level']}  ·  ${kind == 'kanji'
-                  ? 'Choose the reading'
-                  : kind == 'grammar'
-                  ? 'How is this pattern used?'
-                  : 'Choose the meaning'}",
+              kind == 'arcade'
+                  ? "${q['level']} · ${mini[q['source']] ?? (q['source'] == 'scene' ? 'Scene' : 'Battle Royale')}"
+                  : "${q['level']}  ·  ${kind == 'kanji'
+                        ? 'Choose the reading'
+                        : kind == 'grammar'
+                        ? 'How is this pattern used?'
+                        : 'Choose the meaning'}",
             ),
             gap(7),
-            Center(child: txt(q['jp'], 28, ink, FontWeight.w900)),
-            if (kind == 'vocab') Center(child: sub(q['kana'])),
+            if (['train', 'sound'].contains(q['source']))
+              action('Play audio', Icons.volume_up, () => say(q['jp']))
+            else
+              Center(
+                child: kind == 'kanji'
+                    ? txt(q['jp'], 28, ink, FontWeight.w900)
+                    : reading(q['jp'], q['kana'], 25),
+              ),
             if (kind == 'grammar') Center(child: sub(q['example'])),
           ], pad: 14),
           gap(10),
@@ -478,15 +514,16 @@ extension Royale on Hub {
               spacing: 5,
               children: [
                 for (final p in others)
-                  ChoiceChip(
-                    label: Text(p['name']),
-                    selected: armed == p['uid'],
-                    onSelected: (v) => update(() {
-                      armedTurn = r['turn'];
-                      armedRoom = r['id'];
-                      knifeTarget = v ? p['uid'] : null;
-                    }),
-                  ),
+                  if (self["team"] == null || p["team"] != self["team"])
+                    ChoiceChip(
+                      label: Text(p['name']),
+                      selected: armed == p['uid'],
+                      onSelected: (v) => update(() {
+                        armedTurn = r['turn'];
+                        armedRoom = r['id'];
+                        knifeTarget = v ? p['uid'] : null;
+                      }),
+                    ),
               ],
             ),
             gap(6),
@@ -500,7 +537,11 @@ extension Royale on Hub {
             answerGrid(
               [
                 for (final o in q['options'])
-                  kind == 'kanji' ? o['kana'] as String : meaning(o),
+                  kind == 'kanji'
+                      ? o['kana'] as String
+                      : kind == 'arcade'
+                      ? o['en'] as String
+                      : meaning(o),
               ],
               (i) {
                 final o = q['options'][i];
@@ -600,7 +641,9 @@ extension Royale on Hub {
               : e['result']['correct']
               ? Icons.check_circle
               : Icons.school,
-          () => coach(e['item']['id']),
+          () => e['kind'] == 'arcade'
+              ? say(e['item']['jp'])
+              : coach(e['item']['id']),
         ),
     ];
   }
@@ -757,7 +800,7 @@ extension ArenaLayout on Hub {
                               ),
                               FittedBox(
                                 child: txt(
-                                  "${p['score']} pts",
+                                  "${p['team'] == null ? '' : 'T${p["team"]} · '}${p['score']} pts",
                                   13,
                                   jade,
                                   FontWeight.w800,
@@ -837,60 +880,68 @@ extension ArenaLayout on Hub {
       );
     },
   );
-  Widget answerGrid(List<String> answers, ValueChanged<int> answer) =>
-      LayoutBuilder(
-        builder: (context, box) {
-          final size = MediaQuery.textScalerOf(context);
-          final compact =
-              box.maxWidth >= 302 &&
-              answers.every((a) {
-                final measure = TextPainter(
-                  text: TextSpan(
-                    text: a,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      fontFamily: 'Roboto',
-                      fontFamilyFallback: ['BenTamil', 'BenJP'],
-                    ),
-                  ),
-                  textDirection: TextDirection.ltr,
-                  textScaler: size,
-                  maxLines: box.maxWidth > 470 ? 4 : 3,
-                )..layout(maxWidth: (box.maxWidth - 10) / 2 - 65);
-                final ok = !measure.didExceedMaxLines;
-                measure.dispose();
-                return ok;
-              });
-          final cols = compact ? 2 : 1;
-          return Column(
-            children: [
-              for (int i = 0; i < answers.length; i += cols)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 9),
-                  child: IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (int j = i; j < i + cols; j++) ...[
-                          if (j > i) gap(10),
-                          Expanded(
-                            child: j >= answers.length
-                                ? const SizedBox.shrink()
-                                : choice(
-                                    j,
-                                    answers[j],
-                                    () => answer(j),
-                                    game: true,
-                                  ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
+  Widget answerGrid(
+    List<String> answers,
+    ValueChanged<int> answer,
+  ) => LayoutBuilder(
+    builder: (context, box) {
+      final size = MediaQuery.textScalerOf(context);
+      final compact =
+          box.maxWidth >= 302 &&
+          answers.every((a) {
+            final measure = TextPainter(
+              text: TextSpan(
+                text: a,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: 'Roboto',
+                  fontFamilyFallback: ['BenTamil', 'BenJP'],
                 ),
-            ],
-          );
-        },
+              ),
+              textDirection: TextDirection.ltr,
+              textScaler: size,
+              maxLines: box.maxWidth > 470 ? 4 : 3,
+            )..layout(maxWidth: (box.maxWidth - 10) / 2 - 65);
+            final ok = !measure.didExceedMaxLines;
+            measure.dispose();
+            return ok;
+          });
+      final cols = compact ? 2 : 1;
+      return Column(
+        children: [
+          for (int i = 0; i < answers.length; i += cols)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 9),
+              child: IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (int j = i; j < i + cols; j++) ...[
+                      if (j > i) gap(10),
+                      Expanded(
+                        child: j >= answers.length
+                            ? const SizedBox.shrink()
+                            : choice(
+                                j,
+                                answers[j],
+                                () => answer(j),
+                                game: true,
+                                rich: room['question']?['source'] == 'castle'
+                                    ? reading(
+                                        answers[j],
+                                        room['question']['ruby']?[answers[j]],
+                                      )
+                                    : null,
+                              ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+        ],
       );
+    },
+  );
 }

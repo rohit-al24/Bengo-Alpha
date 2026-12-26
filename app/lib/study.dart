@@ -152,151 +152,6 @@ extension Study on Hub {
     go('Tutor');
   }
 
-  List<Widget> today() {
-    final due = List<Obj>.from(data['due'] ?? []);
-    final checked = readySets.firstOrNull;
-    final learned = vocab.where((x) => x['studied'] == 1).length;
-    final next = sets.where((s) => s['status'] == 'learn').firstOrNull;
-    final current = checked ?? next;
-    final retry = data['replay'];
-    return [
-      Row(
-        children: [
-          Expanded(child: txt("Hi, ${me['name']}!", 23, ink, FontWeight.w900)),
-          pill("${me['xp']} XP"),
-        ],
-      ),
-      gap(6),
-      sub(
-        "${pathName(me)}    •    ${lang == 'Both' ? 'English + தமிழ்' : lang}",
-      ),
-      gap(12),
-
-      panel([
-        waveBanner(
-          heading: 'Talk to Yuki',
-          detail: 'Speak Japanese',
-          onTap: () => tab('Yuki'),
-        ),
-        gap(16),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              label(
-                "${current?['level'] ?? me['level']}  •  ${current?['title'] ?? 'Practice'}",
-              ),
-              gap(6),
-              title(
-                checked != null
-                    ? (checked['status'] == 'claim'
-                          ? 'Reward ready!'
-                          : 'Lesson test ready')
-                    : due.isNotEmpty
-                    ? 'Remember these?'
-                    : next == null
-                    ? 'Keep it fresh'
-                    : 'Today’s adventure',
-              ),
-              gap(10),
-              studyStreak(),
-              gap(10),
-              sub(
-                checked != null
-                    ? "Lesson ${checked['number']} · ${checked['learned']} / ${checked['ids'].length} studied"
-                    : '$learned of ${vocab.length} core words explored',
-              ),
-              gap(),
-              meter(vocab.isEmpty ? 0 : learned / vocab.length),
-              gap(16),
-              action(
-                checked != null
-                    ? setButton(checked)
-                    : due.isNotEmpty
-                    ? 'Recall items'
-                    : next == null
-                    ? 'Explore word bank'
-                    : next['kind'] == 'grammar'
-                    ? 'Study grammar'
-                    : 'Study vocabulary',
-                Icons.play_arrow_rounded,
-                () {
-                  if (checked != null) {
-                    readSet(checked);
-                  } else if (due.isNotEmpty) {
-                    startQuiz('review');
-                  } else if (next != null) {
-                    readSet(next);
-                  } else {
-                    bankPage(0, clear: true);
-                  }
-                },
-                color: jade,
-              ),
-              gap(6),
-              if (data['protectedToday'] != true && retry != null)
-                TextButton.icon(
-                  icon: const Icon(Icons.replay_rounded),
-                  label: const Text("Retake lesson test"),
-                  onPressed: () => run(() async {
-                    quiz = await api('quiz', {
-                      'mode': 'retest',
-                      'quiz': retry['id'],
-                    });
-                    go('Quiz');
-                  }),
-                ),
-            ],
-          ),
-        ),
-      ], pad: 8),
-      gap(24),
-      label('Daily missions'),
-      gap(),
-      if (due.isNotEmpty)
-        tile(
-          'Recall • ${due.length} due',
-          due.take(4).map((x) => x['jp']).join('   '),
-          Icons.psychology_rounded,
-          () => startQuiz('review'),
-          color: butter,
-        ),
-      tile(
-        data['dailyDone'] ? 'Daily test complete' : 'Daily test',
-        '5 prompts • mixed recall',
-        data['dailyDone'] ? Icons.check_circle : Icons.bolt,
-        () => startQuiz('daily'),
-      ),
-      tile(
-        'Story room',
-        'Read a scene with friends',
-        Icons.theater_comedy_rounded,
-        () => newRoom('story'),
-        color: const Color(0xffffd1b9),
-      ),
-      tile(
-        'Ask Yuki',
-        'Speak or type in Japanese',
-        Icons.auto_awesome,
-        () => tab('Yuki'),
-        color: butter,
-      ),
-      if (content.any((x) => (x['misses'] ?? 0) > 0)) ...[
-        gap(),
-        label('My mistake notebook'),
-        gap(),
-        for (final x in content.where((x) => (x['misses'] ?? 0) > 0))
-          tile(
-            x['jp'],
-            'Next review  ${x['due']}',
-            Icons.lightbulb_outline,
-            () => coach(x['id']),
-          ),
-      ],
-    ];
-  }
-
   List<Widget> cards() {
     if (deck.isEmpty || card >= deck.length) {
       return [title('No lessons published yet')];
@@ -386,13 +241,34 @@ extension Study on Hub {
                       const Divider(),
                       gap(),
                       txt(meaning(x), 18),
+                      gap(),
+                      Wrap(
+                        spacing: 5,
+                        children: [
+                          for (final opt in ['Again', 'Hard', 'Easy'])
+                            ChoiceChip(
+                              label: Text(opt),
+                              selected: x['rating'] == opt,
+                              onSelected: (_) => run(() async {
+                                progress(
+                                  await api('confidence', {
+                                    'cid': x['id'],
+                                    'rating': opt,
+                                  }),
+                                );
+                                x['rating'] = opt;
+                              }),
+                            ),
+                        ],
+                      ),
                       if (g) ...[gap(), sub(meaning(x, ex: true))],
                       gap(),
-                      TextButton.icon(
-                        onPressed: () => coach(x['id']),
-                        icon: const Icon(Icons.auto_awesome),
-                        label: const Text('Memory tip from Yuki'),
-                      ),
+                      if (me['aiAccess'] != 0)
+                        TextButton.icon(
+                          onPressed: () => coach(x['id']),
+                          icon: const Icon(Icons.auto_awesome),
+                          label: const Text('Memory tip from Yuki'),
+                        ),
                     ],
                   )
                 : action(
@@ -461,39 +337,50 @@ extension Study on Hub {
       ],
     ),
     gap(),
-    GameBanner(
-      0,
-      'Battle Royale',
-      "${data['victories']?['wins'] ?? 0} wins  ·  Performance XP",
-      () => newRoom('royale'),
-    ),
-    for (final r in data['pendingBattles'] ?? []) ...[
-      gap(10),
-      panel([label("Battle #${r['room']}"), gap(8), battleReward(r)]),
+    tabsFor(['Classics', 'Arcade', 'Scenes'], playTab, (i) {
+      update(() => playTab = i);
+      if (i == 1) unawaited(firstGuide('Play'));
+    }),
+    gap(),
+    if (playTab == 1)
+      ...gameMenu()
+    else if (playTab == 2)
+      ...trips()
+    else ...[
+      GameBanner(
+        0,
+        'Battle Royale',
+        "${data['victories']?['wins'] ?? 0} wins  ·  Performance XP",
+        () => newRoom('royale'),
+      ),
+      for (final r in data['pendingBattles'] ?? []) ...[
+        gap(10),
+        panel([label("Battle #${r['room']}"), gap(8), battleReward(r)]),
+      ],
+      gap(14),
+      GameBanner(
+        1,
+        'Sushi Dash',
+        '10 rounds  ·  +10 XP',
+        () => startQuiz('arcade'),
+      ),
+      gap(14),
+      GameBanner(2, 'Lantern Pairs', '5 pairs  ·  +5 XP', beginPairs),
+      gap(14),
+      GameBanner(
+        3,
+        'Duel a Friend',
+        '5 rounds  ·  +15 XP',
+        () => newRoom('match'),
+      ),
+      gap(14),
+      GameBanner(
+        4,
+        'Story Theatre',
+        '2–4 actors  ·  +15 XP',
+        () => newRoom('story'),
+      ),
     ],
-    gap(14),
-    GameBanner(
-      1,
-      'Sushi Dash',
-      '10 rounds  ·  +10 XP',
-      () => startQuiz('arcade'),
-    ),
-    gap(14),
-    GameBanner(2, 'Lantern Pairs', '5 pairs  ·  +5 XP', beginPairs),
-    gap(14),
-    GameBanner(
-      3,
-      'Duel a Friend',
-      '5 rounds  ·  +15 XP',
-      () => newRoom('match'),
-    ),
-    gap(14),
-    GameBanner(
-      4,
-      'Story Theatre',
-      '2–4 actors  ·  +15 XP',
-      () => newRoom('story'),
-    ),
   ];
   List<Widget> test() {
     final List a = quiz['answers'];
@@ -516,6 +403,7 @@ extension Study on Hub {
           ),
           gap(6),
           txt('$count / ${a.length}', 30),
+          if (quiz['mode'] == 'daily') pill('Daily mix • 15 XP + 5 Koban'),
           if (game) pill("+${quiz['gameXP']} XP earned", color: butter),
           gap(),
           meter(count / a.length),
@@ -639,13 +527,28 @@ extension Study on Hub {
       i,
       texts[i],
       () => run(() async {
-        quiz = await api('answer', {
+        final result = await api('answer', {
           'id': quiz['id'],
           'index': a.length,
           'choice': options[i]['id'],
         });
+        final last = result['answers'].last;
+        if (last['correct'] == false) {
+          final item = last['item'];
+          await correction(
+            texts[i],
+            last['solution'] ??
+                (reverse
+                    ? item['jp']
+                    : q['kanji'] == true
+                    ? item['kana']
+                    : meaning(item)),
+          );
+        }
+        quiz = result;
         if (quiz['question'] == null) {
           celebrate('done');
+          final prior = data;
           final before = List<Obj>.from(data['path'] ?? []);
           await refresh();
           if (quiz['mode'] == 'checkpoint') {
@@ -662,10 +565,14 @@ extension Study on Hub {
                       ),
                 )
                 .firstOrNull?['lesson'];
+            await revealAwards(prior);
           }
         }
       }),
       game: game,
+      rich: q['kanji'] != true && (reverse || grammar)
+          ? reading(texts[i], options[i]['kana'])
+          : null,
     );
     return [
       Row(
@@ -681,34 +588,18 @@ extension Study on Hub {
       gap(8),
       meter(a.length / quiz['total']),
       gap(spacing),
-      if (a.isNotEmpty)
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 170),
-          child: Container(
-            key: ValueKey(a.length),
-            alignment: Alignment.centerLeft,
-            padding: EdgeInsets.only(bottom: spacing),
-            child: a.last['correct']
-                ? txt(game ? 'Served! +100' : 'Correct!', 14, jade)
-                : txt(
-                    "Review  ${a.last['item']['jp']} • ${meaning(a.last['item'])}",
-                    14,
-                    red,
-                  ),
-          ),
-        ),
       panel([
         Center(child: sub(prompt)),
         gap(6),
         Center(
           child: reverse
               ? txt(meaning(q), grammar ? 16 : 20)
-              : txt(q['jp'], grammar ? 24 : 30),
+              : q['kanji'] == true
+              ? txt(q['jp'], 30)
+              : reading(q['jp'], q['kana'], grammar ? 20 : 27),
         ),
         if (!reverse && grammar && q['example'] != '')
-          Center(child: txt(q['example'], 16, jade)),
-        if (!reverse && !grammar && q['kanji'] != true)
-          Center(child: txt(q['kana'], 16, jade)),
+          Center(child: reading(q['example'], null, 16)),
       ], pad: short ? 10 : 16),
       gap(spacing + 4),
       if (twoColumns)
@@ -735,7 +626,13 @@ extension Study on Hub {
   }
 }
 
-Widget choice(int index, String text, VoidCallback tap, {bool game = false}) {
+Widget choice(
+  int index,
+  String text,
+  VoidCallback tap, {
+  bool game = false,
+  Widget? rich,
+}) {
   final color = game
       ? [mint, butter, const Color(0xffffd1bb), const Color(0xffdfdef8)][index]
       : Colors.white;
@@ -760,10 +657,15 @@ Widget choice(int index, String text, VoidCallback tap, {bool game = false}) {
                 color: game ? const Color(0x9effffff) : mint,
                 shape: BoxShape.circle,
               ),
-              child: txt('ABCD'[index], 14, ink, FontWeight.w800),
+              child: txt(
+                String.fromCharCode(65 + index),
+                14,
+                ink,
+                FontWeight.w800,
+              ),
             ),
             gap(10),
-            Expanded(child: txt(text, 15)),
+            Expanded(child: rich ?? txt(text, 15)),
           ],
         ),
       ),

@@ -13,3 +13,6 @@
 backend/.env
 backend/store/
 backend/node_modules/
+
+!app/fonts/
+!app/fonts/**

@@ -1,3 +1,6 @@
+import { awards } from "./certificates.js";
+import { arcadeBank } from "./arcade.js";
+import { voyage, games } from "./voyage.js";
 import { notifications } from "./notifications.js";
 import { curriculum } from "./lessons.js";
 import { PNG } from "pngjs";
@@ -72,7 +75,7 @@ const content = z.object({
   active: z.boolean().default(true),
 });
 const publicFields =
-  "id,username,name,role,active,level,target,lang,zone,xp,avatar";
+  "id,username,name,role,active,level,target,lang,zone,xp,avatar,aiAccess";
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 const addDays = (date, n) =>
   new Date(Date.parse(date) + 86400000 * n).toISOString().slice(0, 10);
@@ -241,6 +244,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         "",
     };
   };
+  const awardsService = awards({ db, one, all, run, now, app });
   const ai = makeAI(config, request);
   // Only selected curriculum data goes to the model, never account identifiers or friend messages.
   function lessonMemory(u) {
@@ -292,7 +296,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     one(
       "SELECT " +
         publicFields +
-        ",(SELECT ref FROM portraits WHERE uid=users.id) portrait FROM users WHERE id=?",
+        ",dob,coach,interests,frame,(SELECT ref FROM portraits WHERE uid=users.id) portrait FROM users WHERE id=?",
       uid,
     );
   const connected = (a, b) =>
@@ -327,6 +331,12 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       (old?.misses || 0) + (ok ? 0 : 1),
       d,
       Number(old?.passed || pass),
+    );
+    run(
+      "UPDATE learning SET weak=? WHERE uid=? AND cid=?",
+      Number(!ok),
+      u.id,
+      cid,
     );
   }
 
@@ -416,6 +426,8 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     );
     const due = dueRows(u, d);
     return {
+      ...awardsService.summary(u.id),
+      voyage: journey.board(u, path),
       pendingBattles: all(
         "SELECT room,xp,detail,claimed FROM battle_rewards WHERE uid=? AND claimed=0 ORDER BY room DESC",
         u.id,
@@ -423,7 +435,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       incoming: incoming(u),
       unread: alerts.unread(u.id),
       lastAlert: alerts.latest(u.id)?.id ?? 0,
-      user: user(u.id),
+      user: { ...user(u.id), role: "student" },
       victories: one("SELECT wins,streak FROM victories WHERE uid=?", u.id) || {
         wins: 0,
         streak: 0,
@@ -443,7 +455,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       started,
       due,
       resume: sets.some((x) => x.status === "resume"),
-      ai: !!config().key,
+      ai: !!u.aiAccess && !!config().key,
       content,
       dailyDone: !!one(
         "SELECT 1 FROM quizzes WHERE uid=? AND mode='daily' AND day=? AND done",
@@ -460,13 +472,13 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   }
   function social(u) {
     const people = all(
-      "SELECT u.id,u.name,u.level,CASE WHEN f.state='accepted' THEN u.xp END xp,u.username,u.avatar,(SELECT ref FROM portraits WHERE uid=u.id) portrait,f.state,f.sender FROM friends f JOIN users u ON u.id=CASE WHEN sender=? THEN receiver ELSE sender END WHERE (sender=? OR receiver=?) AND u.active AND state!='blocked' ORDER BY xp DESC,u.name COLLATE NOCASE,u.id",
+      "SELECT u.id,u.name,u.level,CASE WHEN f.state='accepted' THEN u.xp END xp,u.username,u.avatar,u.frame,(SELECT ref FROM portraits WHERE uid=u.id) portrait,f.state,f.sender FROM friends f JOIN users u ON u.id=CASE WHEN sender=? THEN receiver ELSE sender END WHERE (sender=? OR receiver=?) AND u.active AND state!='blocked' ORDER BY xp DESC,u.name COLLATE NOCASE,u.id",
       u.id,
       u.id,
       u.id,
     );
     const rooms = all(
-      "SELECT r.id,r.scene,r.type,r.state,r.owner,m.joined FROM rooms r JOIN members m ON m.room=r.id WHERE m.uid=? AND r.state!='closed' ORDER BY r.state='done',r.id DESC LIMIT 25",
+      "SELECT r.id,r.scene,r.type,r.state,r.owner,m.joined FROM rooms r JOIN members m ON m.room=r.id WHERE m.uid=? AND (SELECT count(*) FROM members WHERE room=r.id)>1 AND r.state!='closed' ORDER BY r.state='done',r.id DESC LIMIT 25",
       u.id,
     );
     return {
@@ -490,7 +502,10 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       "SELECT m.uid,m.joined,m.seat,u.name,u.username,u.level,u.avatar,(SELECT ref FROM portraits WHERE uid=u.id) portrait FROM members m JOIN users u ON u.id=m.uid WHERE m.room=? ORDER BY m.seat",
       rid,
     );
+  const bank = arcadeBank({ db, one, all, run, shuffle, atomic, ai });
   const battle = royale({
+    challenges: (...args) => journey.challenges(...args),
+    bank,
     all,
     one,
     run,
@@ -498,6 +513,8 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     atomic,
     shuffle,
     user,
+    day,
+    onFinish: (u) => journey.log(u, "task", "play"),
     revise,
   });
   app.locals.advanceRoyales = battle.sweep;
@@ -515,6 +532,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       seat: r.seat,
       people,
     };
+    if (Object.hasOwn(games, r.type)) return journey.view(r, view, u);
     if (r.type === "royale") return battle.view(r, view, u.id);
     if (!["playing", "done"].includes(r.state)) return view;
     if (r.type === "story") {
@@ -592,6 +610,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
           "connect-src": ["'self'", "blob:"],
           "img-src": ["'self'", "blob:", "data:"],
           "worker-src": ["'self'", "blob:"],
+          "frame-src": ["'self'", "blob:"],
         },
       },
     }),
@@ -602,6 +621,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   if (existsSync(web)) app.use("/learn", express.static(web));
   app.get("/favicon.ico", (_, res) => res.status(204).end());
   app.get("/health", (_, res) => res.json({ ok: true }));
+  app.use("/api/admin/certifications", express.json({ limit: "8mb" }));
   app.use("/api", express.json({ limit: "1200kb" }), (req, res, next) => {
     res.set("Cache-Control", "no-store");
     next();
@@ -613,24 +633,40 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   const post = (url, fn) => route("post", url, fn),
     get = (url, fn) => route("get", url, fn);
   app.use(
-    ["/api/login", "/api/register"],
+    ["/api/login", "/api/studio/login", "/api/register", "/api/check-email"],
     rateLimit({
       windowMs: 60000,
       limit: 35,
       message: { error: "Too many sign-in attempts." },
     }),
   );
-  function session(u) {
+  function session(u, studio = false) {
     const token = randomBytes(32).toString("hex");
     run("DELETE FROM sessions WHERE expires<?", now());
     run(
-      "INSERT INTO sessions VALUES(?,?,?)",
+      "INSERT INTO sessions(token,uid,expires,studio) VALUES(?,?,?,?)",
       sha(token),
       u.id,
       now() + 86400000 * 14,
+      Number(studio),
     );
-    return { user: user(u.id), token };
+    return {
+      user: { ...user(u.id), role: studio ? u.role : "student" },
+      token,
+    };
   }
+  const duplicateEmail = "This email is already registered. Sign in instead.";
+  function checkEmail(address) {
+    check(
+      !one("SELECT 1 FROM users WHERE email=?", address),
+      duplicateEmail,
+      409,
+    );
+  }
+  post("check-email", (_, body) => {
+    checkEmail(email.parse(body.email));
+    return { available: true };
+  });
   post("register", (_, body) => {
     const c = credentials
         .extend({ email, confirmPassword: z.string().max(120) })
@@ -640,17 +676,20 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         }),
       b = validated(profile.parse(body));
     check(c.password === c.confirmPassword, "Passwords must match.");
+    checkEmail(c.email);
     check(
-      !one(
-        "SELECT 1 FROM users WHERE username=? OR email=?",
-        c.username,
-        c.email,
-      ),
-      "Email or username already in use.",
+      !one("SELECT 1 FROM users WHERE username=?", c.username),
+      "This username is taken. Choose another.",
       409,
     );
+    const dob = body.dob == null ? null : z.iso.date().parse(body.dob);
+    check(
+      !dob ||
+        (dob >= "1900-01-01" && dob <= day({ zone: b.zone || "Asia/Kolkata" })),
+      "Check birth date.",
+    );
     const result = run(
-      "INSERT INTO users(username,hash,name,level,target,lang,zone,email,avatar) VALUES(?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO users(username,hash,name,level,target,lang,zone,email,avatar,dob) VALUES(?,?,?,?,?,?,?,?,?,?)",
       c.username,
       password(c.password),
       b.name,
@@ -660,38 +699,49 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       b.zone || "Asia/Kolkata",
       c.email,
       b.avatar ?? 0,
+      dob,
     );
     savePhoto(result.lastInsertRowid, b.photo);
     return session(user(result.lastInsertRowid));
   });
-  post("login", (_, body) => {
+  function login(body, studio) {
     const b = credentials
         .extend({ username: z.union([credentials.shape.username, email]) })
         .parse({ ...body, username: body.email ?? body.username }),
       u = b.username.includes("@")
         ? one("SELECT * FROM users WHERE email=?", b.username)
         : one(
-            "SELECT * FROM users WHERE username=? AND email IS NULL",
+            "SELECT * FROM users WHERE username=? AND (email IS NULL OR ?)",
             b.username,
+            Number(studio),
           );
     check(
       u?.active && verify(b.password, u.hash),
       "Check your email and password.",
       401,
     );
-    return session(u);
-  });
+    if (studio)
+      check(
+        ["admin", "editor"].includes(u.role),
+        "A staff account is required.",
+        403,
+      );
+    return session(u, studio);
+  }
+  post("login", (_, body) => login(body, false));
+  post("studio/login", (_, body) => login(body, true));
   app.use("/api", (req, res, next) => {
     const token = sha(
       (req.headers.authorization || "").replace(/^Bearer /, ""),
     );
     const s = one(
-      "SELECT uid FROM sessions WHERE token=? AND expires>?",
+      "SELECT uid,studio FROM sessions WHERE token=? AND expires>?",
       token,
       now(),
     );
     const u = s && user(s.uid);
     check(u?.active, "Please sign in again.", 401);
+    if (!s.studio) u.role = "student";
     req.user = u;
     req.token = token;
     next();
@@ -715,6 +765,28 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     send: sendPush,
   });
   app.locals.remind = alerts.remind;
+  const journey = voyage({
+    bank,
+    one,
+    all,
+    run,
+    day,
+    addDays,
+    now,
+    shuffle,
+    lessons,
+    questions,
+    credit,
+    revise,
+    user,
+    atomic,
+    member,
+    seats,
+    room,
+    post,
+    get,
+  });
+  awardsService.learner(post);
   get("me", (u) => state(u));
   post("profile", (u, body) => {
     const b = validated(profile.parse(body));
@@ -859,21 +931,91 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     return notes(u.id, x.cid);
   });
 
+  run(
+    "CREATE TABLE IF NOT EXISTS circles(owner INTEGER,name TEXT,ids TEXT,PRIMARY KEY(owner,name))",
+  );
+  get("circles", (u) => ({
+    groups: all("SELECT name,ids FROM circles WHERE owner=?", u.id).map(
+      (g) => ({
+        name: g.name,
+        people: JSON.parse(g.ids)
+          .filter((id) => connected(u.id, id) && user(id)?.active)
+          .map((id) => ({
+            id,
+            name: user(id).name,
+            done: !!one(
+              "SELECT 1 FROM test_days WHERE uid=? AND day=?",
+              id,
+              day(u),
+            ),
+          })),
+      }),
+    ),
+  }));
+  post("circles", (u, b) => {
+    const name = z.string().trim().min(1).max(24).parse(b.name);
+    const ids = z.array(id).max(7).parse(b.ids);
+    check(
+      new Set(ids).size === ids.length && ids.every((i) => connected(u.id, i)),
+      "Choose accepted friends.",
+    );
+    if (!ids.length)
+      run("DELETE FROM circles WHERE owner=? AND name=?", u.id, name);
+    else
+      run(
+        "INSERT OR REPLACE INTO circles VALUES(?,?,?)",
+        u.id,
+        name,
+        json(ids),
+      );
+    return { ok: true };
+  });
+  post("confidence", (u, b) => {
+    const cid = id.parse(b.cid);
+    lessons.locate(u, cid);
+    const due = addDays(
+      day(u),
+      z.enum(["Again", "Hard", "Easy"]).parse(b.rating) === "Again"
+        ? 0
+        : b.rating === "Hard"
+          ? 1
+          : 3,
+    );
+    run(
+      "INSERT INTO learning(uid,cid,due,weak) VALUES(?,?,?,?) ON CONFLICT(uid,cid) DO UPDATE SET due=excluded.due,weak=max(weak,excluded.weak)",
+      u.id,
+      cid,
+      due,
+      Number(b.rating === "Again"),
+    );
+    return state(u);
+  });
   post("learn", (u, b) => {
     const c = { id: id.parse(b.id) };
     lessons.locate(u, c.id);
-    run(
-      "INSERT INTO learning(uid,cid,due,studied) VALUES(?,?,?,1) ON CONFLICT(uid,cid) DO UPDATE SET studied=1 WHERE studied=0",
-      u.id,
-      c.id,
-      addDays(day(u), 1),
-    );
+    if (
+      run(
+        "INSERT INTO learning(uid,cid,due,studied) VALUES(?,?,?,1) ON CONFLICT(uid,cid) DO UPDATE SET studied=1 WHERE studied=0",
+        u.id,
+        c.id,
+        addDays(day(u), 1),
+      ).changes
+    )
+      journey.log(u, "task", "study");
 
     return state(u);
   });
   post("quiz", (u, b) => {
     const mode = z
-        .enum(["daily", "checkpoint", "review", "arcade", "retry", "retest"])
+        .enum([
+          "daily",
+          "rescue",
+          "checkpoint",
+          "review",
+          "arcade",
+          "retry",
+          "retest",
+        ])
         .parse(b.mode),
       d = day(u);
     let batch,
@@ -896,11 +1038,11 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         setKey,
       );
       if (existing) return quizView(existing);
-      prepared = lessons.sample(rows);
+      prepared = lessons.sample(rows, u.id);
       batch = shuffle(rows);
     } else {
       const existing = one(
-        "SELECT * FROM quizzes WHERE uid=? AND day=? AND mode=? AND (done=0 OR mode='daily') AND json_extract(items,'$[0].item.level')=? ORDER BY id DESC LIMIT 1",
+        "SELECT * FROM quizzes WHERE uid=? AND day=? AND mode=? AND (done=0 OR mode='daily') AND (mode IN ('daily','rescue') OR json_extract(items,'$[0].item.level')=?) ORDER BY id DESC LIMIT 1",
         u.id,
         d,
         mode,
@@ -925,7 +1067,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         if (saved[0]?.item.kind === "grammar") {
           const id = saved[0].item.id;
           const { rows } = getSet(u, id);
-          prepared = lessons.sample(rows);
+          prepared = lessons.sample(rows, u.id);
           batch = shuffle(rows);
         } else
           batch = shuffle(
@@ -948,7 +1090,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         check(prev, "Complete the quiz first.");
         const missed = JSON.parse(prev.answers);
         const original = JSON.parse(prev.items);
-        if (original[0]?.custom)
+        if (original.some((x) => x.custom))
           prepared = shuffle(original.filter((_, i) => !missed[i].correct));
         batch = shuffle(
           JSON.parse(prev.answers)
@@ -956,16 +1098,9 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
             .map((x) => x.item),
         );
       }
-      if (mode === "daily") {
-        const rows = cards(u),
-          seen = new Set();
-        batch = [
-          ...dueRows(u, d).filter((x) => x.level === u.level),
-          ...shuffle(rows.filter((x) => x.studied)),
-          ...shuffle(rows.filter((x) => x.kind === "word")),
-        ]
-          .filter((x) => !seen.has(x.id) && seen.add(x.id))
-          .slice(0, 5);
+      if (mode === "daily" || mode === "rescue") {
+        prepared = journey.mix(u, mode === "rescue");
+        batch = prepared.map((x) => x.item);
       }
       if (mode === "arcade") batch = shuffle(words(u)).slice(0, 10);
     }
@@ -1096,7 +1231,10 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
           json(matched),
           u.id,
         );
-      if (added) credit(u, added);
+      if (added) {
+        credit(u, added);
+        journey.log(u, "task", "play");
+      }
       return {
         correct,
         done,
@@ -1160,10 +1298,22 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       );
       if (q.mode !== "arcade" || !correct)
         revise(u, item.id, correct, q.mode === "checkpoint");
+      journey.log(
+        u,
+        item.kind,
+        ["retry", "rescue"].includes(q.mode) ? "rescue" : "test",
+        correct,
+      );
       if (done) {
-        if (q.mode === "checkpoint" || q.mode === "retest")
+        if (q.mode === "daily") {
+          run("UPDATE quizzes SET day=? WHERE id=?", day(u), q.id);
+          journey.log(u, "task", "daily");
+          journey.pay(u, day(u) + ":daily", 5, 15);
           run("INSERT OR IGNORE INTO test_days VALUES(?,?)", u.id, day(u));
-        else if (q.mode === "arcade") credit(u, 10);
+        } else if (q.mode === "arcade") {
+          credit(u, 10);
+          journey.log(u, "task", "play");
+        }
         if (
           q.mode === "checkpoint" &&
           q.setKey &&
@@ -1208,6 +1358,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     const stats = one("SELECT wins,streak FROM victories WHERE uid=?", uid);
     return {
       ...card,
+      stamps: awardsService.stamps(uid).filter((s) => s.earned),
       target: p.target,
       xp: p.xp,
       learned: n,
@@ -1320,11 +1471,13 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     };
   });
   post("rooms", (u, b) => {
-    const type = z.enum(["story", "match", "royale"]).parse(b.type);
+    const type = z
+      .enum(["story", "match", "royale", ...Object.keys(games)])
+      .parse(b.type);
     const ids = z
       .array(id)
       .min(1)
-      .max(type === "match" ? 1 : type === "royale" ? 7 : 3)
+      .max(type === "royale" || type === "raid" ? 7 : type === "story" ? 3 : 1)
       .parse(b.friends);
     check(
       ids.every((x) => connected(u.id, x) && user(x).active) &&
@@ -1335,22 +1488,24 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       "INSERT INTO rooms(owner,type,scene,created) VALUES(?,?,?,?)",
       u.id,
       type,
-      type === "story"
-        ? "Surprise story"
-        : type === "royale"
-          ? "Battle Royale"
-          : "Vocabulary duel",
+      games[type] ??
+        (type === "story"
+          ? "Surprise story"
+          : type === "royale"
+            ? "Battle Royale"
+            : "Vocabulary duel"),
       now(),
     ).lastInsertRowid;
     [u.id, ...ids].forEach((x, i) =>
       run("INSERT INTO members VALUES(?,?,?,?)", rid, x, Number(!i), i),
     );
     const game =
-      type === "match"
+      games[type] ??
+      (type === "match"
         ? "a vocabulary duel"
         : type === "royale"
           ? "Battle Royale"
-          : "Story Theatre";
+          : "Story Theatre");
     for (const uid of ids)
       alerts.notify(
         uid,
@@ -1429,7 +1584,13 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     return social(u);
   });
   app.use(
-    ["/api/start", "/api/read", "/api/tutor", "/api/admin/test"],
+    [
+      "/api/start",
+      "/api/read",
+      "/api/tutor",
+      "/api/admin/test",
+      "/api/admin/arcade/draft",
+    ],
     rateLimit({
       keyGenerator: (req) => String(req.user.id),
       windowMs: 3600000,
@@ -1456,6 +1617,11 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
             { actor: u.id, room: r.id, ttl: 90 },
           );
     }
+    if (Object.hasOwn(games, r.type)) {
+      journey.start(r, group);
+      notifyStart();
+      return room(u, r.id);
+    }
     if (r.type === "royale") {
       check(
         group.length >= 2 && group.length <= 8,
@@ -1465,6 +1631,12 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       notifyStart();
       return room(u, r.id);
     }
+    if (r.type === "story")
+      check(
+        group.every((p) => user(p.uid).aiAccess),
+        "Every actor needs AI access.",
+        403,
+      );
     const easiest = group
       .map((x) => x.level)
       .sort()
@@ -1548,10 +1720,15 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
         "Turn already completed.",
         409,
       );
-      if (done) for (const p of seats(r.id)) credit(user(p.uid), 15);
+      if (done)
+        for (const p of seats(r.id)) {
+          credit(user(p.uid), 15);
+          journey.log(user(p.uid), "task", "play");
+        }
     });
   }
   post("read", async (u, b) => {
+    check(u.aiAccess, "AI access is disabled.", 403);
     const r = member(u, id.parse(b.id)),
       data = JSON.parse(r.data);
     check(
@@ -1564,6 +1741,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     );
     const heard = await ai.hear(z.string().parse(b.audio));
     const ok = matches(heard, data.lines[r.turn]);
+    journey.log(u, "speaking", "voice", ok);
     if (ok) advance(r, r.turn + 1 === data.lines.length);
     return { ok, heard, room: room(u, r.id) };
   });
@@ -1603,10 +1781,23 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     return room(u, r.id);
   });
   post("tutor", async (u, b) => {
-    const input = b.audio
-      ? await ai.hear(z.string().parse(b.audio))
-      : z.string().trim().min(1).max(600).parse(b.text);
-    check(input, "I could not hear you. Please try again.");
+    check(u.aiAccess, "Yuki is disabled for this account.", 403);
+    const source = config();
+    const signal = AbortSignal.timeout(12000);
+    const audio = b.audio ? z.string().parse(b.audio) : null;
+    const combined =
+      audio &&
+      b.live === true &&
+      !b.transcribeOnly &&
+      source.provider === "gemini" &&
+      source.speech === source.model;
+    let input = combined
+      ? undefined
+      : audio
+        ? await ai.hear(audio, true, signal)
+        : z.string().trim().min(1).max(600).parse(b.text);
+    check(combined || input, "I could not hear you. Please try again.");
+    if (audio && b.transcribeOnly === true) return { input };
     const focus = b.focus
       ? one(
           "SELECT jp,kana,en,ta,example,kind,level FROM content WHERE active AND id=?",
@@ -1617,19 +1808,39 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       .array(z.string().max(600))
       .max(8)
       .parse(b.history || []);
-    return {
+    const reply = await ai.tutor(
+      {
+        mode: u.coach,
+        next: lessons
+          .path(u)
+          .filter((x) => !x.locked && !["claimed", "claim"].includes(x.status))
+          .slice(0, 3)
+          .map(({ level, kind, title, number, status }) => ({
+            level,
+            kind,
+            title,
+            number,
+            status,
+          })),
+        interests: u.interests,
+        lastTerm: one("SELECT term FROM practice WHERE uid=?", u.id)?.term,
+        level: focus?.level ?? u.level,
+        lang: u.lang,
+        lessons: lessonMemory({ ...u, level: focus?.level ?? u.level }),
+      },
+      focus,
+      history,
       input,
-      reply: await ai.tutor(
-        {
-          level: focus?.level ?? u.level,
-          lang: u.lang,
-          lessons: lessonMemory({ ...u, level: focus?.level ?? u.level }),
-        },
-        focus,
-        history,
-        input,
-      ),
-    };
+      combined ? audio : null,
+      signal,
+    );
+    if (combined) {
+      input = reply.input;
+      delete reply.input;
+    }
+    if (reply.term)
+      run("INSERT OR REPLACE INTO practice VALUES(?,?)", u.id, reply.term);
+    return { input, reply };
   });
   app.use("/api/admin", (req, res, next) => {
     check(
@@ -1639,17 +1850,19 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     );
     check(
       req.user.role === "admin" ||
-        ["/overview", "/content", "/grammar"].includes(req.path),
+        ["/overview", "/content", "/grammar", "/arcade"].includes(req.path),
       "Admin only.",
       403,
     );
     next();
   });
+  awardsService.admin(get, post);
+  bank.admin(get, post);
   get("admin/grammar", (_, b, r) =>
     lessons.bank(id.parse(Number(r.query.lesson))),
   );
   post("admin/grammar", (_, b) =>
-    atomic(() => lessons.replace(id.parse(b.lesson), b.questions)),
+    atomic(() => lessons.replace(id.parse(b.lesson), b.questions, b.draw)),
   );
   get("admin/overview", (u) => {
     const admin = u.role === "admin",
@@ -1745,14 +1958,23 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   );
   post("admin/user", (u, b) => {
     const p = validated(
-      profile.extend({ id, role, active: z.boolean() }).parse(b),
+      profile
+        .extend({
+          id,
+          role,
+          aiAccess: z
+            .union([z.boolean(), z.literal(1), z.literal(0)])
+            .optional(),
+          active: z.boolean(),
+        })
+        .parse(b),
     );
     check(
       user(p.id) && (p.id !== u.id || (p.role === "admin" && p.active)),
       "Keep your own administrator account active.",
     );
     run(
-      "UPDATE users SET role=?,name=?,level=?,target=?,lang=?,zone=?,active=? WHERE id=?",
+      "UPDATE users SET role=?,name=?,level=?,target=?,lang=?,zone=?,active=?,aiAccess=coalesce(?,aiAccess) WHERE id=?",
       p.role,
       p.name,
       p.level,
@@ -1760,6 +1982,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
       p.lang,
       p.zone || "Asia/Kolkata",
       Number(p.active),
+      p.aiAccess == null ? null : Number(p.aiAccess),
       p.id,
     );
     if (!p.active) {
@@ -1829,6 +2052,8 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   }));
   app.use((req, res) => res.status(404).json({ error: "Route not found." }));
   app.use((err, req, res, next) => {
+    if (err.message === "UNIQUE constraint failed: users.email")
+      return res.status(409).json({ error: duplicateEmail });
     const invalid = err instanceof z.ZodError;
     const status = invalid ? 400 : err.status || 500;
     if (status === 500) console.error(err.code || err.name);

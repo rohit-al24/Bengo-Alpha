@@ -11,10 +11,13 @@
     "build:studio": "esbuild studio.jsx --bundle --minify --outfile=public/studio.js"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^0.1.80",
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "express-rate-limit": "^8.1.0",
     "helmet": "^8.0.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38",
     "pngjs": "^7.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

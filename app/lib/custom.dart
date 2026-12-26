@@ -287,7 +287,7 @@ extension Wardrobe on Hub {
         gap(),
         sub('Your picture is visible to friends and fellow room players.'),
         gap(16),
-        input(name, 'Display name'),
+        if (!setup) input(name, 'Display name'),
         gap(18),
       ],
     );

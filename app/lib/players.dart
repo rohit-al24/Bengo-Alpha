@@ -110,6 +110,11 @@ extension Players on Hub {
           if (p['learned'] != null) pill("${p['learned']} cards learned"),
         ],
       ),
+      if (p['stamps'] != null && p['stamps'].isNotEmpty) ...[
+        gap(),
+        label('Lesson stamps'),
+        albums(List<Obj>.from(p['stamps'])),
+      ],
       if (p['wins'] != null) ...[
         gap(18),
         Row(
@@ -184,7 +189,7 @@ extension Players on Hub {
                   const Icon(Icons.auto_awesome_rounded, color: jade),
                   gap(7),
                   Flexible(
-                    child: txt("Sparks · ${relay['days']}d together", 15, jade),
+                    child: txt("Kizuna · ${relay['days']}d together", 15, jade),
                   ),
                 ],
               ),

@@ -5,6 +5,8 @@ extension Rooms on Hub {
     social = await api('social');
     invites = {};
     rtype = type;
+    typed = "";
+    parts = [];
 
     go('Create');
   });
@@ -108,6 +110,11 @@ extension Rooms on Hub {
       Row(
         children: [
           Expanded(child: title('Friends')),
+          IconButton(
+            onPressed: () => loadExtra('circles', 'Circles'),
+            icon: const Icon(Icons.groups_rounded),
+            tooltip: 'Study circles',
+          ),
           TextButton.icon(
             onPressed: results,
             icon: const Icon(Icons.insights_rounded, size: 19),
@@ -237,7 +244,7 @@ extension Rooms on Hub {
           gap(4),
           Semantics(
             button: true,
-            label: "Sparks with ${f['name']}",
+            label: "Kizuna with ${f['name']}",
             child: InkWell(
               onTap: () => sparkSheet(f),
               borderRadius: BorderRadius.circular(18),
@@ -273,7 +280,7 @@ extension Rooms on Hub {
                           ? 'Paired'
                           : turn
                           ? 'Your turn'
-                          : 'Sparks',
+                          : 'Kizuna',
                       11,
                       ink,
                       FontWeight.w700,
@@ -309,7 +316,7 @@ extension Rooms on Hub {
           children: [
             Row(
               children: [
-                portrait(f, 50),
+                framed(f, 50),
                 gap(12),
                 Expanded(child: txt(f['name'], 20, ink, FontWeight.w900)),
                 IconButton(
@@ -322,7 +329,7 @@ extension Rooms on Hub {
             ...pairPanel(f, close: () => Navigator.pop(ctx)),
             const Divider(),
             sub(
-              'Answer each other daily to grow Sparks. Resets at midnight IST.',
+              'Answer each other daily to grow Kizuna. Resets at midnight IST.',
             ),
             gap(8),
             if (social['stories'] != null)
@@ -441,6 +448,8 @@ extension Rooms on Hub {
           r['joined'] == 0 ? 'Tap to join' : r['state'],
           r['type'] == 'story' ? Icons.theaters : Icons.gpp_good,
           () => run(() async {
+            typed = '';
+            parts = [];
             room = r['joined'] == 0
                 ? await api('join', {'id': r['id']})
                 : await api("rooms/${r['id']}");
@@ -502,7 +511,7 @@ extension Rooms on Hub {
   List<Widget> createRoom() {
     final isStory = rtype == 'story',
         battle = rtype == 'royale',
-        max = battle
+        max = battle || rtype == "raid"
             ? 7
             : isStory
             ? 3
@@ -516,7 +525,7 @@ extension Rooms on Hub {
       if (battle)
         arenaBanner('Invite 1–7 friends')
       else
-        title(isStory ? 'Cast your story' : 'Vocabulary duel'),
+        title(mini[rtype] ?? (isStory ? 'Cast your story' : 'Vocabulary duel')),
       gap(),
       if (isStory) ...[
         sub(
@@ -550,7 +559,13 @@ extension Rooms on Hub {
           'Select one or more levels in the lobby. Everyone must have reached each level.',
         ),
         rules(),
-      ] else
+      ] else if (mini.containsKey(rtype))
+        sub(
+          rtype == 'raid'
+              ? 'Invite 1–7 friends. Pool your points to defeat the dragon.'
+              : 'Invite one friend to play the same deck.',
+        )
+      else
         sub(
           'Choose one friend. Five shared questions at the easier level. Both players lock an answer before the reveal.',
         ),
@@ -603,6 +618,10 @@ extension Rooms on Hub {
   }
 
   List<Widget> roomPage() {
+    if (mini.containsKey(room['type']) &&
+        ['playing', 'done'].contains(room['state'])) {
+      return arcade();
+    }
     if (room['type'] == 'royale') return battlePage();
     final r = room,
         s = r['state'],
@@ -613,7 +632,13 @@ extension Rooms on Hub {
     final joined = people.every((p) => p['joined'] == 1);
     final results = (r['history'] ?? []) as List;
     return [
-      label(story ? 'Story theatre • AI scene' : 'Live duel'),
+      label(
+        mini.containsKey(r['type'])
+            ? 'Play together'
+            : story
+            ? 'Story theatre • AI scene'
+            : 'Live duel',
+      ),
       gap(5),
       title(r['title'] ?? r['scene']),
       gap(),

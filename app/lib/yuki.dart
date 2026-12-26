@@ -12,6 +12,7 @@ class Yuki extends StatefulWidget {
 // Two one-pole low-pass filters split the voice at about 300 and 1800 Hz.
 class VoiceEnergy {
   double bass = 0, mid = 0, air = 0, _low = 0, _wide = 0;
+  Duration? spokenAt;
   double get power => math.min(1.0, bass + mid + air);
   double read(Uint8List bytes) {
     final samples = ByteData.sublistView(bytes);
@@ -35,6 +36,74 @@ class VoiceEnergy {
   }
 }
 
+// 20 ms frames, independent of the microphone driver's packet boundaries.
+class VoiceTurns {
+  VoiceTurns(this.energy, this.onStart, this.onTurn);
+  final VoiceEnergy energy;
+  final VoidCallback onStart;
+  final ValueChanged<Uint8List> onTurn;
+  final _lead = <Uint8List>[];
+  final _clip = BytesBuilder(copy: false);
+  Uint8List _frame = Uint8List(640);
+  int _offset = 0, _hits = 0, _quiet = 0;
+  double _floor = .003;
+  bool get active => _clip.isNotEmpty;
+
+  void add(Uint8List bytes, {required bool playback}) {
+    int i = 0;
+    while (i < bytes.length) {
+      final length = math.min(640 - _offset, bytes.length - i);
+      _frame.setRange(_offset, _offset + length, bytes, i);
+      i += length;
+      _offset += length;
+      if (_offset == 640) {
+        final frame = _frame;
+        _frame = Uint8List(640);
+        _offset = 0;
+        _process(frame, playback);
+      }
+    }
+  }
+
+  void _process(Uint8List frame, bool playback) {
+    final rms = energy.read(frame);
+    if (!active) {
+      // Keep a short lead-in so quiet syllables before the trigger survive.
+      _lead.add(frame);
+      while (_lead.length > (playback ? 13 : 18)) {
+        _lead.removeAt(0);
+      }
+      final threshold = math.max(
+        playback ? .032 : .009,
+        _floor * (playback ? 4 : 2.7),
+      );
+      if (rms > threshold) {
+        _hits++;
+      } else {
+        _hits = math.max(0, _hits - 2);
+        if (!playback) _floor += (rms - _floor) * .035;
+      }
+      if (_hits < (playback ? 11 : 6)) return;
+      for (final part in _lead) {
+        _clip.add(part);
+      }
+      _lead.clear();
+      _hits = 0;
+      onStart();
+      return;
+    }
+    _clip.add(frame);
+    _quiet = rms < math.max(.006, _floor * 1.7) ? _quiet + 1 : 0;
+    if (_quiet >= 42 || _clip.length >= 640000) {
+      final clip = _clip.takeBytes();
+      // Retain 160 ms of the quiet tail. Cap each request at 20 seconds.
+      final trim = math.max(0, _quiet - 8) * 640;
+      _quiet = 0;
+      onTurn(Uint8List.sublistView(clip, 0, clip.length - trim));
+    }
+  }
+}
+
 class _YukiState extends State<Yuki>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   Hub get h => widget.host;
@@ -42,6 +111,62 @@ class _YukiState extends State<Yuki>
   final recorder = AudioRecorder();
   final tts = FlutterTts();
   final log = <Obj>[];
+  late final memoryKey =
+      'yuki.${base64Url.encode(utf8.encode(defaultServer()))}.${h.me["id"]}';
+  Future<void> remember() async {
+    try {
+      await store.write(
+        key: memoryKey,
+        value: jsonEncode({
+          'at': DateTime.now().millisecondsSinceEpoch,
+          'turns': log,
+        }),
+      );
+    } catch (_) {
+      /* Continue with this session if device storage is unavailable. */
+    }
+  }
+
+  Future<void> recall() async {
+    try {
+      final saved = await store.read(key: memoryKey);
+      if (saved == null || !mounted || generation != 0) return;
+      final data = jsonDecode(saved);
+      if (DateTime.now().millisecondsSinceEpoch - data['at'] >
+          const Duration(days: 7).inMilliseconds) {
+        await store.delete(key: memoryKey);
+        return;
+      }
+      log.addAll(List<Obj>.from(data['turns']).take(4));
+    } catch (_) {
+      log.clear();
+    }
+  }
+
+  Obj welcome() {
+    final previous = log.lastOrNull?['reply']?['locale'] as String?;
+    final locale = switch (previous?.split('-').first) {
+      'ta' => 'ta-IN',
+      'ja' => 'ja-JP',
+      'en' => 'en-US',
+      _ => h.lang == 'Tamil' ? 'ta-IN' : 'en-US',
+    };
+    final spoken = switch (locale) {
+      'ta-IN' => 'வணக்கம்! இன்று என்ன கற்றுக்கொள்ளலாம்?',
+      'ja-JP' => 'こんにちは！今日は何を勉強しましょうか？',
+      _ => 'Hi! What shall we learn today?',
+    };
+    return {
+      'term': 'こんにちは',
+      'jp': '今日は何を勉強しましょうか？',
+      'kana': 'きょうはなにをべんきょうしましょうか？',
+      'ruby': {'今日': 'きょう', '何': 'なに', '勉強': 'べんきょう'},
+      'spoken': spoken,
+      'locale': locale,
+      'welcome': true,
+    };
+  }
+
   final energy = VoiceEnergy();
   late final clock = AnimationController(
     vsync: this,
@@ -56,7 +181,7 @@ class _YukiState extends State<Yuki>
   bool? micAllowed;
   Future<bool>? checkingMic;
   String? failure;
-  bool opening = false;
+
   String get micHelp => kIsWeb
       ? 'Allow Microphone in site settings, then tap to retry. Use HTTPS or localhost.'
       : 'Allow Microphone in app settings, then tap to retry.';
@@ -76,7 +201,9 @@ class _YukiState extends State<Yuki>
 
   Future<void> enterYuki() async {
     if (!mounted) return;
-    unawaited(requestMic());
+    final id = session;
+    if (online) await recall();
+    if (!mounted) return;
     if (!online) {
       try {
         final fresh = await h.api('me').timeout(const Duration(seconds: 6));
@@ -86,13 +213,11 @@ class _YukiState extends State<Yuki>
         return;
       }
     }
-    if (mounted && online && !listening && !changing && generation == 0) {
-      unawaited(send());
+    if (mounted && online && session == id && !listening && !changing) {
+      await toggle();
     }
   }
 
-  Timer? limit, silence;
-  Future<Uint8List>? audio;
   Obj? reply;
   ui.FragmentShader? inkShader;
   Size glyphSize = Size.zero;
@@ -105,6 +230,9 @@ class _YukiState extends State<Yuki>
     WidgetsBinding.instance.addObserver(this);
     loadInk();
     h.tts.stop();
+    tts.setProgressHandler((text, start, end, word) {
+      if (mounted && speaking) energy.spokenAt = clock.lastElapsedDuration;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(enterYuki());
     });
@@ -129,31 +257,48 @@ class _YukiState extends State<Yuki>
     }
   }
 
+  StreamSubscription<Uint8List>? input;
+  int session = 0;
+  bool talking = false;
+  DateTime echoUntil = DateTime(0);
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
-      generation++;
-      limit?.cancel();
-      silence?.cancel();
-      if (listening) recorder.cancel();
-      tts.stop();
-      setState(() {
-        listening = false;
-        speaking = false;
-        pending = false;
-      });
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      unawaited(pause());
     }
+  }
+
+  Future<void> stopVoice() async {
+    try {
+      await tts.stop();
+    } catch (_) {}
+  }
+
+  Future<void> pause([String? error]) async {
+    session++;
+    generation++;
+    final stream = input;
+    input = null;
+    setState(() {
+      listening = talking = speaking = pending = false;
+      failure = error;
+    });
+    unawaited(stopVoice());
+    await stream?.cancel();
+    if (stream != null && mounted) await recorder.cancel();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    session++;
     generation++;
-    limit?.cancel();
-    silence?.cancel();
+    input?.cancel();
     recorder.dispose();
-    tts.stop();
+    unawaited(stopVoice());
     inkShader?.dispose();
     clock.dispose();
     morph.dispose();
@@ -161,86 +306,76 @@ class _YukiState extends State<Yuki>
   }
 
   Future<void> toggle() async {
-    if (changing || (pending && !opening)) return;
-    if (pending && opening) {
-      setState(() {
-        pending = false;
-        opening = false;
-      });
+    if (changing) return;
+    if (listening) {
+      await pause();
+      return;
     }
     changing = true;
-    final turn = ++generation;
+    final id = ++session;
+    bool current() => mounted && session == id;
+    void lost() {
+      if (current()) {
+        unawaited(pause('Microphone disconnected. Tap to reconnect.'));
+      }
+    }
+
     try {
-      if (listening) {
-        limit?.cancel();
-        silence?.cancel();
-        setState(() => listening = false);
-        await recorder.stop();
-        final bytes = await audio!.timeout(const Duration(seconds: 3));
-        if (!mounted || turn != generation) return;
-        if (!online) {
-          h.toast('Voice preview only. Connect AI in Studio to talk.');
-          return;
-        }
-        if (bytes.length < 3200) {
-          h.toast('Speak a little longer.');
-          return;
-        }
-        unawaited(send(base64Encode(wave(bytes))));
-      } else {
-        final allowed = await requestMic();
-        if (!mounted || generation != turn || !allowed) return;
-        setState(() {
-          speaking = false;
-          failure = null;
-        });
-        try {
-          await tts.stop();
-        } catch (_) {}
-
-        if (!mounted || generation != turn) return;
-        final stream = await recorder.startStream(
-          const RecordConfig(
-            encoder: AudioEncoder.pcm16bits,
-            sampleRate: 16000,
-            numChannels: 1,
-          ),
-        );
-        if (!mounted || generation != turn) {
-          if (mounted) await recorder.cancel();
-          return;
-        }
-        setState(() {
-          listening = true;
-          reply = null;
-
-          morph.reset();
-        });
-        audio = stream
-            .fold<BytesBuilder>(BytesBuilder(), (builder, chunk) {
-              if (!mounted || !listening || generation != turn) return builder;
-              final volume = energy.read(chunk);
-              if (online) builder.add(chunk);
-              if (volume > .014) {
-                silence?.cancel();
-                silence = Timer(const Duration(milliseconds: 1350), toggle);
-              }
-              if (!clock.isAnimating) setState(() {});
-              return builder;
-            })
-            .then((b) => b.takeBytes());
-        limit = Timer(const Duration(seconds: 16), toggle);
+      if (!await requestMic() || !current()) return;
+      final stream = await recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: 16000,
+          numChannels: 1,
+          echoCancel: true,
+          noiseSuppress: true,
+          streamBufferSize: 2048,
+        ),
+      );
+      if (!current()) {
+        if (mounted) await recorder.cancel();
+        return;
       }
-    } catch (e) {
-      if (mounted && turn == generation) {
-        setState(() {
-          listening = false;
-          micAllowed = false;
-        });
-        h.toast(
-          'Could not open the microphone. Check your input device and permission.',
-        );
+      setState(() {
+        listening = true;
+        failure = null;
+      });
+      final turns = VoiceTurns(
+        energy,
+        () {
+          // Invalidate pending network / speech callbacks before stopping playback.
+          generation++;
+          if (speaking) unawaited(stopVoice());
+          setState(() {
+            pending = speaking = false;
+            talking = true;
+            failure = null;
+            reply = null;
+            morph.reset();
+          });
+        },
+        (bytes) {
+          setState(() => talking = false);
+          if (online) unawaited(send(base64Encode(wave(bytes))));
+        },
+      );
+      input = stream.listen(
+        (chunk) {
+          if (!current()) return;
+          turns.add(
+            chunk,
+            playback: speaking || DateTime.now().isBefore(echoUntil),
+          );
+        },
+        onError: (Object _) => lost(),
+        onDone: lost,
+        cancelOnError: true,
+      );
+      if (online && generation == 0) {
+        unawaited(send());
       }
+    } catch (_) {
+      lost();
     } finally {
       changing = false;
     }
@@ -250,18 +385,41 @@ class _YukiState extends State<Yuki>
     final turn = ++generation;
     setState(() {
       pending = true;
-      opening = clip == null;
+
       failure = null;
     });
     try {
-      final result = await h.api('tutor', {
+      final contextData = {
         if (widget.focus != 0) 'focus': widget.focus,
-        'history': log.expand((e) => [e['input'], e['reply']['jp']]).toList(),
-        if (clip == null) 'text': greeting else 'audio': clip,
-      });
+        'history': log
+            .expand(
+              (e) => [
+                e['input'],
+                '${e["reply"]["locale"] ?? ""} ${e["reply"]["spoken"] ?? ""} ${e["reply"]["jp"]}',
+              ],
+            )
+            .map((s) => s.toString().characters.take(300).join())
+            .toList(),
+      };
+      final opening = clip == null && widget.focus == 0;
+      final result = opening
+          ? <String, dynamic>{'reply': welcome()}
+          : await h.api('tutor', {
+              ...contextData,
+              if (clip == null)
+                'text': greeting
+              else ...{
+                'audio': clip,
+                'live': true,
+              },
+            });
       if (!mounted || turn != generation) return;
-      log.add(result);
-      if (log.length > 4) log.removeAt(0);
+      if (result['reply'] is! Obj) throw 'No coaching reply. Please try again.';
+      if (!opening) {
+        log.add(result);
+        if (log.length > 4) log.removeAt(0);
+        unawaited(remember());
+      }
       final x = result['reply'] as Obj;
       final target = term(x);
       final painter = wordPainter(target);
@@ -279,20 +437,44 @@ class _YukiState extends State<Yuki>
         morph.forward(from: 0);
       }
       try {
-        await tts.setLanguage('ja-JP');
-        await tts.setSpeechRate(.43);
         await tts.awaitSpeakCompletion(true);
-        if (!mounted || turn != generation) return;
-        await tts.speak(x['kana']).timeout(const Duration(seconds: 40));
+        final locale =
+            x['locale'] as String? ?? (h.lang == 'Tamil' ? 'ta-IN' : 'en-US');
+        final speech =
+            x['spoken'] ?? (locale.startsWith('ta') ? x['ta'] : x['en']);
+        for (final line in [
+          (locale, speech as String),
+          if (!opening) ('ja-JP', x['kana'] as String),
+        ]) {
+          if (!mounted || turn != generation) return;
+          final language = line.$1.split('-').first;
+          final available = await tts.isLanguageAvailable(line.$1);
+          final selected = available == true ? line.$1 : language;
+          if (available != true &&
+              await tts.isLanguageAvailable(language) != true) {
+            if (mounted && turn == generation) {
+              h.toast('No ${line.$1} voice installed. Showing the text.');
+            }
+            continue;
+          }
+          if (!mounted || turn != generation) return;
+          await tts.setLanguage(selected);
+          await tts.setSpeechRate(language == 'ja' ? 0.43 : 0.50);
+          if (!mounted || turn != generation) return;
+          await tts.speak(line.$2).timeout(const Duration(seconds: 30));
+        }
       } catch (_) {
         if (mounted && turn == generation) {
-          h.toast('Japanese audio is unavailable.');
+          h.toast('Voice unavailable. Showing the text.');
         }
       }
     } catch (e) {
       if (mounted && turn == generation) setState(() => failure = e.toString());
     } finally {
       if (mounted && turn == generation) {
+        if (speaking) {
+          echoUntil = DateTime.now().add(const Duration(milliseconds: 260));
+        }
         setState(() {
           pending = false;
           speaking = false;
@@ -358,6 +540,32 @@ class _YukiState extends State<Yuki>
       },
       child: Scaffold(
         backgroundColor: const Color(0xfffaf9ff),
+        floatingActionButtonLocation: FloatingActionButtonLocation.startTop,
+        floatingActionButton: SafeArea(
+          child: TextButton.icon(
+            onPressed: () async {
+              final resume = listening;
+              await pause();
+              if (!mounted) return;
+              final id = session;
+              await h.coachSettings(
+                clearConversation: () async {
+                  await store.delete(key: memoryKey);
+                  log.clear();
+                },
+              );
+              if (mounted && session == id) {
+                setState(() {
+                  reply = null;
+                  morph.reset();
+                });
+                if (resume) await toggle();
+              }
+            },
+            icon: const Icon(Icons.tune, size: 16),
+            label: Text(h.me["coach"] ?? "Free talk"),
+          ),
+        ),
         extendBody: true,
         bottomNavigationBar: dock(tabs, 2, (i) {
           if (i == 2) {
@@ -375,22 +583,13 @@ class _YukiState extends State<Yuki>
               return Semantics(
                 button: true,
                 label: listening
-                    ? 'Finish speaking'
+                    ? 'Pause microphone'
                     : online
                     ? 'Speak to Yuki. Short audio is sent for transcription.'
                     : 'Preview voice-reactive smoke',
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: toggle,
-                  onLongPress: listening
-                      ? () async {
-                          generation++;
-                          silence?.cancel();
-                          limit?.cancel();
-                          setState(() => listening = false);
-                          await recorder.cancel();
-                        }
-                      : null,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -443,7 +642,7 @@ class _YukiState extends State<Yuki>
                             );
                           },
                           child: SingleChildScrollView(
-                            key: ValueKey(log.last),
+                            key: ValueKey(x),
                             padding: EdgeInsets.only(
                               top: math.max(
                                 0,
@@ -458,40 +657,35 @@ class _YukiState extends State<Yuki>
                                   children: [
                                     FittedBox(
                                       fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        term(x),
-                                        textScaler: TextScaler.noScaling,
-                                        style: wordPainterStyle,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (RegExp(
+                                            '[一-龯々]',
+                                          ).hasMatch(term(x)))
+                                            txt(
+                                              x['termKana'] ??
+                                                  x['ruby']?[term(x)] ??
+                                                  h.ruby[term(x)] ??
+                                                  '',
+                                              29,
+                                              jade,
+                                            ),
+                                          Text(
+                                            term(x),
+                                            textScaler: TextScaler.noScaling,
+                                            style: wordPainterStyle,
+                                          ),
+                                        ],
                                       ),
                                     ),
                                     if (term(x) != x['jp']) ...[
                                       gap(9),
-                                      Text(
-                                        x['jp'],
-                                        textAlign: TextAlign.center,
-                                        style: const TextStyle(
-                                          fontSize: 23,
-                                          color: ink,
-                                          fontWeight: FontWeight.w700,
-                                          height: 1.55,
-                                        ),
-                                      ),
-                                    ],
-                                    if (x['kana'] != x['jp']) ...[
-                                      gap(7),
-                                      Text(
-                                        x['kana'],
-                                        textAlign: TextAlign.center,
-                                        style: const TextStyle(
-                                          color: Color(0xff116f82),
-                                          fontSize: 16,
-                                          height: 1.55,
-                                        ),
-                                      ),
+                                      YukiReading(x, h.ruby),
                                     ],
                                     gap(19),
                                     Text(
-                                      h.meaning(x),
+                                      x['spoken'] ?? h.meaning(x),
                                       textAlign: TextAlign.center,
                                       style: const TextStyle(
                                         color: Color(0xff453960),
@@ -514,36 +708,38 @@ class _YukiState extends State<Yuki>
                             duration: const Duration(milliseconds: 220),
                             child: micAllowed == false
                                 ? _voiceHint(Icons.mic_off_rounded, micHelp)
-                                : micAllowed == null
+                                : failure != null
                                 ? _voiceHint(
-                                    Icons.mic_none_rounded,
-                                    'Allow microphone access to speak',
-                                  )
-                                : listening
-                                ? _voiceHint(
-                                    Icons.graphic_eq_rounded,
-                                    'Listening · Tap to finish',
+                                    Icons.info_outline_rounded,
+                                    listening
+                                        ? '$failure Listening…'
+                                        : failure!,
                                   )
                                 : pending
                                 ? _voiceHint(
                                     Icons.auto_awesome_rounded,
-                                    opening
-                                        ? 'Yuki is preparing · Tap to speak'
-                                        : 'Yuki is thinking…',
+                                    'Thinking…',
                                   )
-                                : failure != null
+                                : speaking
                                 ? _voiceHint(
-                                    Icons.info_outline_rounded,
-                                    '$failure Tap to speak again.',
+                                    Icons.volume_up_rounded,
+                                    'Yuki · Speak to interrupt',
                                   )
-                                : x == null
+                                : listening
                                 ? _voiceHint(
                                     Icons.mic_rounded,
-                                    online
-                                        ? 'Tap to speak'
-                                        : 'Tap for mic preview · AI is off',
+                                    !online
+                                        ? 'Mic preview · AI is off'
+                                        : talking
+                                        ? 'Listening…'
+                                        : 'Speak any language · Tap to pause',
                                   )
-                                : const SizedBox.shrink(),
+                                : _voiceHint(
+                                    Icons.mic_none_rounded,
+                                    online
+                                        ? 'Tap to start listening'
+                                        : 'Tap for mic preview · AI is off',
+                                  ),
                           ),
                         ),
                       ),
@@ -566,6 +762,45 @@ const wordPainterStyle = TextStyle(
   fontWeight: FontWeight.w900,
   color: Color(0xff6133d8),
 );
+
+class YukiReading extends StatelessWidget {
+  const YukiReading(this.reply, this.dictionary, {super.key});
+  final Obj reply, dictionary;
+  @override
+  Widget build(BuildContext context) {
+    final jp = reply['jp'] as String;
+    final groups = RegExp(
+      r'[一-龯々]+|[^一-龯々]{1,8}',
+    ).allMatches(jp).map((m) => m[0]!).toList();
+    String? kana(String part) => reply['ruby']?[part] ?? dictionary[part];
+    final missing = groups.any(
+      (g) => RegExp('[一-龯々]').hasMatch(g) && kana(g) == null,
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (missing) txt(reply['kana'], 13, jade),
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.end,
+          children: [
+            for (final g in groups)
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!missing &&
+                      kana(g) != null &&
+                      RegExp('[一-龯々]').hasMatch(g))
+                    txt(kana(g), 13, jade),
+                  txt(g, 22, ink, FontWeight.w700),
+                ],
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
 
 class Vapor extends CustomPainter {
   final AnimationController clock, morph;
@@ -592,19 +827,23 @@ class Vapor extends CustomPainter {
         (clock.lastElapsedDuration?.inMicroseconds ?? 0) *
         (math.pi * 8 / Duration.microsecondsPerMinute);
     final v = morph.value;
-    final voice = listening
-        ? energy.power
+    final elapsed =
+        (clock.lastElapsedDuration ?? Duration.zero) -
+        (energy.spokenAt ?? Duration.zero);
+    final pulse = math.exp(-elapsed.inMilliseconds.abs() / 220);
+    final voice = speaking
+        ? .24 + .46 * pulse + .1 * math.sin(19 * t)
         : pending
-        ? .45
-        : speaking
-        ? .18
+        ? .13 + .11 * math.sin(7 * t)
+        : listening
+        ? math.sqrt(energy.power)
         : .0;
     final focus = Curves.easeInOut.transform((v / .48).clamp(0.0, 1.0));
     final reveal = Curves.easeInOut.transform(
       ((v - .45) / .55).clamp(0.0, 1.0),
     );
-    final width = math.min(s.width * 1.15, s.height * 1.13);
-    final height = width * .84;
+    final width = math.min(s.width * 1.08, s.height * .85);
+    final height = width * 1.11;
     final center = Offset(
       s.width * .5,
       s.height * .5 + (anchor - s.height * .5) * focus,
@@ -621,15 +860,10 @@ class Vapor extends CustomPainter {
       ).createShader(Rect.fromCircle(center: center, radius: width * .67));
     c.drawRect(bounds, paint);
     paint.shader = null;
-    c.drawCircle(
-      Offset(s.width * .75, s.height * .23),
-      width * .105,
-      paint..color = const Color(0x11ff7492),
-    );
     c.save();
     c.clipRect(bounds);
     c.translate(center.dx, center.dy);
-    c.scale(1 - .25 * reveal, 1 - .69 * reveal);
+    c.scale(1 - .25 * reveal, 1 - .42 * reveal);
     c.translate(-width / 2, -height / 2);
     final area = Rect.fromLTWH(0, 0, width, height);
     final ink = shader;
@@ -640,16 +874,18 @@ class Vapor extends CustomPainter {
         ..setFloat(2, t)
         ..setFloat(3, voice)
         ..setFloat(4, listening ? energy.air : 0)
-        ..setFloat(5, focus);
+        ..setFloat(5, focus)
+        ..setFloat(6, pending ? 1 : 0);
       c.drawRect(area, Paint()..shader = ink);
     } else {
       for (int i = 0; i < 18; i++) {
-        final a = i * 2.4 + t * (i.isEven ? .31 : -.27);
+        final rise = (i / 6 + t * .36) % 1;
+        final a = i * 2.4 + t * (pending ? 4 : 1);
         final pos = Offset(
-          width * (.5 + .23 * math.cos(a)),
-          height * (.5 + .22 * math.sin(a * 1.45)),
+          width * (.5 + (.09 + voice * .07) * math.sin(a + rise * 5)),
+          height * (.65 - .52 * rise),
         );
-        final r = width * (.21 + voice * .07 + .046 * math.sin(a * 2));
+        final r = width * (.23 + voice * .09) * (1 - rise * rise);
         final tint = i < 6
             ? const Color(0xff9363ee)
             : i < 12
@@ -669,7 +905,9 @@ class Vapor extends CustomPainter {
       c.drawRect(
         bounds,
         Paint()
-          ..color = const Color(0xfffaf9ff).withValues(alpha: reveal * .83),
+          ..color = const Color(
+            0xfffaf9ff,
+          ).withValues(alpha: reveal * (speaking ? .50 : .76)),
       );
     }
   }

@@ -77,7 +77,13 @@ extension Daily on Hub {
                 child: txt('$count-day streak', 14, ink, FontWeight.w900),
               ),
               if (!safe && data['resetsAt'] != null)
-                DayClock(until: data['resetsAt'], offset: serverOffset),
+                Tooltip(
+                  message: 'Finish the daily mix before midnight',
+                  child: DayClock(
+                    until: data['resetsAt'],
+                    offset: serverOffset,
+                  ),
+                ),
             ],
           ),
         ],
@@ -235,7 +241,7 @@ extension Daily on Hub {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           const Icon(Icons.auto_awesome_rounded, color: jade),
-          txt("Sparks · ${relay['days']}d", 14, jade, FontWeight.w800),
+          txt("Kizuna · ${relay['days']}d", 14, jade, FontWeight.w800),
           if (both)
             const Icon(Icons.check_circle_rounded, color: jade, size: 19),
         ],
@@ -414,7 +420,7 @@ extension Daily on Hub {
           gap(9),
           txt(meaning(s['item']), 18),
           gap(8),
-          sub("Answered in ${seconds(s['elapsed'])} • Spark sent"),
+          sub("Answered in ${seconds(s['elapsed'])} • Bond strengthened"),
         ], color: s['correct'] ? mint : butter),
         gap(),
         if (person['relay'] != null) ...pairPanel(person),
