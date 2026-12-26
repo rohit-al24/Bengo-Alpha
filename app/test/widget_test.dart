@@ -52,8 +52,16 @@ class PackTestHub extends Hub {
           'referrals': 0,
           'orders': [],
         };
+      case 'membership/razorpay/status':
+        current.addAll({
+          'id': 2,
+          'name': 'Explorer',
+          'expires': DateTime(2099, 3, 12).millisecondsSinceEpoch,
+        });
+        return {'status': 'simulated'};
       case 'membership/quote':
         return {
+          'sandbox': current['sandbox'] == true,
           ...body!,
           'name': 'Explorer',
           'base': 44700,
@@ -78,6 +86,47 @@ class PackTestHub extends Hub {
 }
 
 void main() {
+  test('Full free access bypasses paywalls and redirects pack navigation', () {
+    final hub = PackTestHub();
+    hub.data['membership'] = {'fullFree': true, 'expires': 1};
+    for (final key in packFeatures.keys) {
+      expect(hub.needsPack(key), isFalse);
+    }
+    for (final page in ['Choose pack', 'Membership']) {
+      hub.go(page);
+      expect(hub.page, 'Today');
+    }
+    hub.data['membership'] = hub.current;
+    hub.go('Membership');
+    expect(hub.page, 'Membership');
+  });
+
+  testWidgets(
+    'Razorpay sandbox verifies without manual UTR and shows unlocked access',
+    (tester) async {
+      final host = PackTestHub();
+      host.current['sandbox'] = true;
+      host.data = {'membership': host.current};
+      await tester.pumpWidget(MaterialApp(home: Membership(host)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      for (final label in [
+        'Buy now',
+        'Create test order',
+        'Check test payment',
+      ]) {
+        final target = find.text(label).first;
+        await tester.ensureVisible(target);
+        await tester.pump();
+        await tester.tap(target);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('Submit for verification'), findsNothing);
+      }
+      expect(find.textContaining('Test payment verified'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
   testWidgets(
     'Desktop member can review renewal dates and see unavailable methods',
     (tester) async {

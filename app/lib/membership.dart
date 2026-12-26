@@ -34,6 +34,17 @@ class _MembershipState extends State<Membership> with WidgetsBindingObserver {
   bool working = false;
   String error = '';
   bool checking = false;
+  bool simulated = false;
+  Future<void> reconcile() async {
+    final o = info?['pending'];
+    if (o?['sandbox'] == true) {
+      final result = await h.api('membership/razorpay/status', {'id': o['id']});
+      if (!mounted) return;
+      if (result['status'] == 'simulated') simulated = true;
+    }
+    await load();
+  }
+
   bool? preferQR;
   bool get useQR => preferQR ?? MediaQuery.sizeOf(context).width >= 600;
   Widget methods(bool available) => Wrap(
@@ -100,10 +111,15 @@ class _MembershipState extends State<Membership> with WidgetsBindingObserver {
   }
 
   Future<void> checkStatus() async {
-    if (checking || working || info?['pending']?['status'] != 'review') return;
+    if (checking ||
+        working ||
+        (info?['pending']?['status'] != 'review' &&
+            info?['pending']?['sandbox'] != true)) {
+      return;
+    }
     checking = true;
     try {
-      await load();
+      await reconcile();
       if (mounted) setState(() {});
     } catch (_) {
       /* Manual refresh remains available. */
@@ -130,7 +146,21 @@ class _MembershipState extends State<Membership> with WidgetsBindingObserver {
   Future<void> load() async {
     final result = await h.api('membership');
     if (!mounted) return;
+    if (result['current']?['fullFree'] == true) {
+      h.update(() => h.data['membership'] = result['current']);
+      h.go('Today');
+      await h.refresh();
+      return;
+    }
     final old = h.data['membership'];
+    if (info?['pending']?['sandbox'] == true &&
+        result['pending'] == null &&
+        result['current']['sandbox'] == true &&
+        result['current']['expires'] != null &&
+        result['current']['expires'] != info?['current']?['expires']) {
+      simulated = true;
+      error = '';
+    }
     info = result;
     final current = result['current'];
     if (old?['expires'] != current['expires'] || old?['id'] != current['id']) {
@@ -346,10 +376,15 @@ class _MembershipState extends State<Membership> with WidgetsBindingObserver {
                 gap(),
                 label('Payment options'),
                 gap(8),
-                methods(canPay),
+                if (q['sandbox'] == true)
+                  txt('Razorpay · Test payment only', 16, jade)
+                else
+                  methods(canPay),
                 gap(),
                 sub(
-                  canPay
+                  q['sandbox'] == true
+                      ? 'No real charge. Return here after paying to verify test access.'
+                      : canPay
                       ? 'Dates depend on bank verification. No automatic renewal.'
                       : !directCheckout
                       ? 'Payments are unavailable on this platform.'
@@ -360,7 +395,9 @@ class _MembershipState extends State<Membership> with WidgetsBindingObserver {
                 gap(),
                 if (canPay)
                   button(
-                    'Continue to UPI',
+                    q['sandbox'] == true
+                        ? 'Create test order'
+                        : 'Continue to UPI',
                     Icons.arrow_forward_rounded,
                     () async {
                       final result = await h.api('membership/order', {
@@ -368,8 +405,10 @@ class _MembershipState extends State<Membership> with WidgetsBindingObserver {
                         'months': q['months'],
                         'code': q['code'],
                         'amount': q['amount'],
+                        'sandbox': q['sandbox'] == true,
                       });
                       if (!mounted) return;
+                      simulated = false;
                       quote = null;
                       info!['pending'] = result;
                       receipt.clear();
@@ -404,6 +443,40 @@ class _MembershipState extends State<Membership> with WidgetsBindingObserver {
   }
 
   Widget pending(Obj o) {
+    if (o['sandbox'] == true) {
+      return panel([
+        label('Razorpay · Test mode'),
+        gap(),
+        title('${o["name"]} · ${rupees(o["amount"])}'),
+        sub(
+          'No real charge. Complete the test in your browser, then return here.',
+        ),
+        gap(),
+        SelectableText(o['id']),
+        gap(),
+        if (directCheckout)
+          button('Open Razorpay test', Icons.open_in_new, () async {
+            final uri = Uri.parse(
+              defaultServer(),
+            ).resolve('/checkout/${Uri.encodeComponent(o["id"])}');
+            if (!await launchUrl(
+              uri,
+              mode: LaunchMode.externalApplication,
+              webOnlyWindowName: '_blank',
+            )) {
+              throw 'Allow this checkout window and retry.';
+            }
+          }),
+        gap(),
+        button('Check test payment', Icons.refresh, () async {
+          await reconcile();
+          if (mounted && info?['pending'] != null) {
+            error = 'Awaiting payment capture. You can retry checkout.';
+          }
+        }),
+        sub('Test order expires in 30 minutes.'),
+      ]);
+    }
     final review = o['status'] == 'review';
     return panel([
       label(review ? 'Awaiting bank verification' : 'UPI checkout'),
@@ -596,6 +669,25 @@ class _MembershipState extends State<Membership> with WidgetsBindingObserver {
                             else if (quote != null)
                               review(quote!)
                             else ...[
+                              if (current['sandbox'] == true) ...[
+                                TweenAnimationBuilder<double>(
+                                  tween: Tween(begin: 0, end: 1),
+                                  duration: const Duration(milliseconds: 450),
+                                  builder: (context, x, child) =>
+                                      Opacity(opacity: x, child: child),
+                                  child: panel([
+                                    label('Razorpay · Test mode'),
+                                    txt(
+                                      simulated
+                                          ? 'Test payment verified · Access unlocked'
+                                          : 'Simulated payments only',
+                                      16,
+                                      jade,
+                                    ),
+                                  ]),
+                                ),
+                                gap(),
+                              ],
                               Vista(
                                 widget.newAccount
                                     ? 'Choose your pack'

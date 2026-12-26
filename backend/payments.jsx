@@ -129,7 +129,9 @@ function Payment({ row, save }) {
       <p>
         {row.id} · {date(row.created)} {row.code && " · " + row.code}
       </p>
-      {row.validUntil && <small>Access through {date(row.validUntil)}</small>}
+      {row.validUntil && (
+        <small>Original order end date {date(row.validUntil)}</small>
+      )}
       {row.status === "review" && (
         <form
           onSubmit={(e) => {
@@ -187,6 +189,103 @@ function Payment({ row, save }) {
         </form>
       )}
     </article>
+  );
+}
+function RazorpayTest({ tester, save }) {
+  const url = location.origin + "/api/webhooks/razorpay";
+  return (
+    <form
+      className="box"
+      style={{ maxWidth: 740 }}
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const form = e.currentTarget,
+          body = Object.fromEntries(new FormData(form));
+        form.reset();
+        save("razorpay", {
+          ...body,
+          action: tester ? "disconnect" : "connect",
+        });
+      }}
+    >
+      <h2>Razorpay · Test mode</h2>
+      <p>
+        Only the selected student sees simulated checkout. No real charges,
+        sales or referral rewards. The pause switch above controls manual UPI
+        only.
+      </p>
+      {tester ? (
+        <p>
+          <strong>Connected for @{tester.username}</strong> · Disconnect to
+          clear test access and orders.
+        </p>
+      ) : (
+        <>
+          <label>
+            Student username
+            <input
+              name="username"
+              placeholder="Use a dedicated free student"
+              required
+            />
+          </label>
+          <label>
+            Test Key ID
+            <input
+              name="key"
+              required
+              pattern="rzp_test_[a-zA-Z0-9]+"
+              placeholder="rzp_test_…"
+            />
+          </label>
+          <label>
+            Test Key Secret
+            <input
+              name="secret"
+              required
+              minLength={12}
+              type="password"
+              autoComplete="new-password"
+            />
+          </label>
+          <label>
+            Separate webhook secret
+            <input
+              name="webhook"
+              type="password"
+              autoComplete="new-password"
+              required
+              minLength={16}
+              placeholder="Use the same random secret in Razorpay Test Mode"
+            />
+          </label>
+        </>
+      )}
+      <p>
+        For webhooks, use the public HTTPS backend with{" "}
+        <code>/api/webhooks/razorpay</code>. Select payment.captured, order.paid
+        and payment.failed. Local checkout checks the Orders API even without a
+        webhook.
+      </p>
+      {location.protocol === "https:" && (
+        <p>
+          <code>{url}</code>
+        </p>
+      )}
+      <label>
+        Confirm Studio password
+        <input
+          name="password"
+          type="password"
+          autoComplete="current-password"
+          required
+        />
+      </label>
+      <button type="submit">
+        {tester ? "Disconnect and reset test" : "Verify keys and connect"}
+      </button>
+    </form>
   );
 }
 function MerchantSetup({ setup, save }) {
@@ -322,58 +421,83 @@ export function Payments({ api }) {
             ))}
           </div>
           <div className="box paymentFields">
+            <Switch
+              label="Full free access for everyone"
+              value={data.freeSince != null}
+              change={(enabled) => save("free-access", { enabled })}
+            />
             <div>
-              <strong>
-                {!data.ready
-                  ? "UPI setup required"
-                  : !data.setup.enabled
-                    ? "UPI collection disabled"
-                    : data.serverPause
-                      ? "Payments paused by server"
-                      : data.paused
-                        ? "Payments paused in Studio"
-                        : "UPI collection active"}
-              </strong>
-              <div>
-                {data.ready
-                  ? data.payee + " · " + data.vpa
-                  : "Add your merchant details to accept payments."}
-              </div>
-              {data.serverPause && (
-                <div>
-                  Server override active (PAYMENTS_PAUSED). Contact the server
-                  operator to resume.
-                </div>
-              )}
-              {data.paused && (
-                <div>Turn off “Pause new payments” to resume after setup.</div>
-              )}
+              {data.freeSince != null
+                ? "Free since " +
+                  date(data.freeSince) +
+                  ". Checkout is hidden. Paid time resumes when you turn this off."
+                : "Turn on to unlock all pack features, hide payments and freeze active memberships."}
             </div>
-            {tab !== "Setup" && (
-              <button onClick={() => choose("Setup")}>
-                {data.ready ? "Edit setup" : "Set up UPI"}
-              </button>
-            )}
           </div>
-          <Switch
-            label="Pause new payments"
-            value={data.paused}
-            change={(paused) => save("pause", { paused })}
-          />
+          {data.freeSince == null && (
+            <>
+              <div className="box paymentFields">
+                <div>
+                  <strong>
+                    {!data.ready
+                      ? "Manual UPI setup required"
+                      : !data.setup.enabled
+                        ? "UPI collection disabled"
+                        : data.serverPause
+                          ? "Payments paused by server"
+                          : data.paused
+                            ? "Payments paused in Studio"
+                            : "UPI collection active"}
+                  </strong>
+                  <div>
+                    {data.ready
+                      ? data.payee + " · " + data.vpa
+                      : "Add your merchant details to accept payments."}
+                  </div>
+                  {data.serverPause && (
+                    <div>
+                      Server override active (PAYMENTS_PAUSED). Contact the
+                      server operator to resume.
+                    </div>
+                  )}
+                  {data.paused && (
+                    <div>
+                      Turn off “Pause new payments” to resume after setup.
+                    </div>
+                  )}
+                </div>
+                {tab !== "Setup" && (
+                  <button onClick={() => choose("Setup")}>
+                    {data.ready ? "Edit setup" : "Set up UPI"}
+                  </button>
+                )}
+              </div>
+              <Switch
+                label="Pause new manual UPI payments"
+                value={data.paused}
+                change={(paused) => save("pause", { paused })}
+              />
+            </>
+          )}
         </>
       )}
       <div className="paymentTabs">
-        {["Payments", "Setup", "Memberships", "Promo codes", "Activity"].map(
-          (k) => (
-            <button
-              key={k}
-              className={tab === k ? "" : "light"}
-              onClick={() => choose(k)}
-            >
-              {k}
-            </button>
-          ),
-        )}
+        {[
+          "Payments",
+          "Razorpay Test",
+          "Setup",
+          "Memberships",
+          "Promo codes",
+          "Activity",
+        ].map((k) => (
+          <button
+            key={k}
+            className={tab === k ? "" : "light"}
+            onClick={() => choose(k)}
+          >
+            {k}
+          </button>
+        ))}
         <button disabled={busy} className="light" onClick={() => save()}>
           Refresh
         </button>
@@ -381,6 +505,9 @@ export function Payments({ api }) {
       <p role="status">{busy ? "Loading…" : message}</p>
       {data && (
         <fieldset disabled={busy}>
+          {tab === "Razorpay Test" && (
+            <RazorpayTest tester={data.razorpay} save={save} />
+          )}
           {tab === "Setup" && (
             <MerchantSetup
               key={data.setup.version}

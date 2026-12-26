@@ -628,6 +628,20 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   if (existsSync(web)) app.use("/learn", express.static(web));
   app.get("/favicon.ico", (_, res) => res.status(204).end());
   app.get("/health", (_, res) => res.json({ ok: true }));
+  const commerce = billing({
+    db,
+    one,
+    all,
+    run,
+    atomic,
+    now,
+    credit,
+    env,
+    verify,
+    request,
+    vault,
+  });
+  commerce.mount(app);
   app.use("/api/admin/certifications", express.json({ limit: "8mb" }));
   app.use("/api", express.json({ limit: "1200kb" }), (req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -756,17 +770,6 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
   post("logout", (_, b, r) => {
     run("DELETE FROM sessions WHERE token=?", r.token);
     return { ok: true };
-  });
-  const commerce = billing({
-    db,
-    one,
-    all,
-    run,
-    atomic,
-    now,
-    credit,
-    env,
-    verify,
   });
   app.use(
     ["/api/membership", "/api/admin/payments"],
@@ -1903,7 +1906,7 @@ CREATE TABLE IF NOT EXISTS hints(cid INTEGER REFERENCES content(id) ON DELETE CA
     next();
   });
   app.use(
-    "/api/admin/payments/setup",
+    ["/api/admin/payments/setup", "/api/admin/payments/razorpay"],
     rateLimit({
       windowMs: 60000,
       limit: 6,

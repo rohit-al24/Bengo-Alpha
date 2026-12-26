@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
@@ -38,7 +39,7 @@ const creds = (username) => ({
   email: username + "@test.example",
   confirmPassword: profile.password,
 });
-function suite(t, sendPush, overrides = {}) {
+function suite(t, sendPush, overrides = {}, gateway) {
   let time = Date.parse("2026-06-01T08:00:00Z"),
     heard = "駅です";
   const prompts = [];
@@ -47,41 +48,44 @@ function suite(t, sendPush, overrides = {}) {
     env: { ...env, ...overrides },
     now: () => time,
     sendPush,
-    request: async (url, o) => {
-      assert.equal(o.headers.Authorization, "Bearer secret-api-test");
-      if (url.endsWith("transcriptions")) return Response.json({ text: heard });
-      const body = JSON.parse(o.body);
-      assert.equal(body.store, false);
-      prompts.push(JSON.parse(body.input));
-      return Response.json({
-        output: [
-          {
-            content: [
-              {
-                type: "output_text",
-                text: JSON.stringify(
-                  body.instructions.includes("independent Japanese")
-                    ? {
-                        rows: [
-                          {
-                            cue: "Ask for a ticket",
-                            prompt: "何にしますか。",
-                            answer: "切符をください。",
-                            others: ["明日です。", "さようなら。"],
-                            hint: "切符 means ticket.",
-                          },
-                        ],
-                      }
-                    : body.instructions.includes("role-play")
-                      ? fake
-                      : word,
-                ),
-              },
-            ],
-          },
-        ],
-      });
-    },
+    request:
+      gateway ??
+      (async (url, o) => {
+        assert.equal(o.headers.Authorization, "Bearer secret-api-test");
+        if (url.endsWith("transcriptions"))
+          return Response.json({ text: heard });
+        const body = JSON.parse(o.body);
+        assert.equal(body.store, false);
+        prompts.push(JSON.parse(body.input));
+        return Response.json({
+          output: [
+            {
+              content: [
+                {
+                  type: "output_text",
+                  text: JSON.stringify(
+                    body.instructions.includes("independent Japanese")
+                      ? {
+                          rows: [
+                            {
+                              cue: "Ask for a ticket",
+                              prompt: "何にしますか。",
+                              answer: "切符をください。",
+                              others: ["明日です。", "さようなら。"],
+                              hint: "切符 means ticket.",
+                            },
+                          ],
+                        }
+                      : body.instructions.includes("role-play")
+                        ? fake
+                        : word,
+                  ),
+                },
+              ],
+            },
+          ],
+        });
+      }),
   });
   // Existing gameplay suites exercise all modules. Billing tests use the real defaults.
   if (overrides.BILLING_ENABLED === undefined)
@@ -2106,4 +2110,159 @@ test("Studio setup validates merchant, requires fresh admin credentials and cont
   await call(admin, path, { ...setup, vpa: "other@bank", version: 1 }, 409);
   await call(admin, path, { ...setup, enabled: false, version: 1 });
   assert.equal((await call(a, "membership")).current.accepting, false);
+});
+test("Razorpay test orders, signed webhook, reconciled access and isolation", async (t) => {
+  let remote = "order_mock123";
+  const key = "rzp_test_example",
+    secret = randomBytes(18).toString("hex"),
+    webhook = randomBytes(20).toString("hex");
+  let payment = {
+    order_id: remote,
+    id: "pay_abc",
+    currency: "INR",
+    amount: 14900,
+    status: "authorized",
+    captured: false,
+  };
+  const gateway = async (url, o) => {
+    assert.equal(
+      o.headers.Authorization,
+      "Basic " + Buffer.from(key + ":" + secret).toString("base64"),
+    );
+    if (url.endsWith("orders?count=1")) return Response.json({ items: [] });
+    if (url.endsWith("/orders"))
+      return Response.json({ ...JSON.parse(o.body), id: remote });
+    assert(url.endsWith("/orders/" + remote + "/payments"));
+    return Response.json({ items: [payment] });
+  };
+  const { call, api, staff, reg, db } = suite(
+      t,
+      null,
+      { BILLING_ENABLED: "false" },
+      gateway,
+    ),
+    admin = await staff(),
+    a = await reg("tester1"),
+    b = await reg("other1");
+  const setup = {
+      action: "connect",
+      key,
+      secret,
+      webhook,
+      password: env.ADMIN_PASSWORD,
+      username: "tester1",
+    },
+    route = "admin/payments/razorpay";
+  await call(a, route, setup, 403);
+  await call(admin, route, { ...setup, key: "rzp_live_invalid" }, 400);
+  await call(admin, route, setup);
+  const config = await call(admin, "admin/payments");
+  assert.equal(config.razorpay.username, "tester1");
+  assert(!JSON.stringify(config).includes(secret));
+  assert(
+    !db
+      .prepare("select sealed from rzp_test_config")
+      .get()
+      .sealed.includes(secret),
+  );
+  const offer = { pack: 2, amount: 14900, months: 1, sandbox: true };
+  await call(b, "membership/order", offer, 409);
+  await call(a, "membership/order", { ...offer, amount: 1 }, 409);
+  const order = await call(a, "membership/order", offer),
+    id = order.id;
+  assert(order.sandbox);
+  const html = await api.get("/checkout/" + id).expect(200);
+  assert(html.text.includes(remote) && !html.text.includes(secret));
+  const status = "membership/razorpay/status";
+  await call(b, status, { id }, 404);
+  assert.equal((await call(a, status, { id })).status, "pending");
+  const send = (event, signed = true) => {
+    const raw = JSON.stringify(
+      { event, payload: { payment: { entity: payment } } },
+      null,
+      2,
+    );
+    return api
+      .post("/api/webhooks/razorpay")
+      .set("Content-Type", "application/json")
+      .set(
+        "x-razorpay-signature",
+        createHmac("sha256", signed ? webhook : "bad")
+          .update(raw)
+          .digest("hex"),
+      )
+      .send(raw);
+  };
+  await send("payment.captured", false).expect(401);
+  await send("payment.failed").expect(200);
+  payment = { ...payment, status: "captured", captured: true, amount: 5 };
+  await send("payment.captured").expect(409);
+  await call(a, "scene", { route: "Lost luggage" }, 403);
+  payment.amount = 14900;
+  await send("payment.captured").expect(200);
+  const first = (await call(a, "membership")).current;
+  assert.equal(first.id, 2);
+  await send("payment.captured").expect(200);
+  await send("order.paid").expect(200);
+  assert.equal((await call(a, status, { id })).status, "simulated");
+  assert.equal((await call(a, "membership")).current.expires, first.expires);
+  await call(a, "scene", { route: "Lost luggage" });
+  await call(b, "scene", { route: "Lost luggage" }, 403);
+  assert.equal((await call(admin, "admin/payments")).totals.gross, 0);
+  remote = "order_mock456";
+  payment = { ...payment, id: "pay_second", order_id: remote };
+  const renewal = await call(a, "membership/order", offer);
+  const body = { id: renewal.id };
+  const checks = await Promise.all([
+    call(a, status, body),
+    call(a, status, body),
+  ]);
+  assert(checks.every((c) => c.status === "simulated"));
+  assert.equal(
+    (await call(a, "membership")).current.expires,
+    Date.parse("2026-08-01T08:00:00Z"),
+  );
+  await call(admin, route, {
+    action: "disconnect",
+    password: env.ADMIN_PASSWORD,
+  });
+  assert.equal((await call(a, "membership")).current.id, 1);
+});
+
+test("full free access freezes only active plans, blocks checkout and restores restrictions", async (t) => {
+  const { call, reg, staff, advance, db } = suite(t, null, merchant);
+  const admin = await staff(), buyer = await reg("freebuyer"), basic = await reg("freebasic");
+  const route = "admin/payments/free-access";
+  const at = Date.parse("2026-06-01T08:00:00Z"), day = 86400000;
+  const insert = db.prepare("INSERT INTO subscriptions SELECT id,2,? FROM users WHERE username=?");
+  insert.run(at + 10000, "freebuyer");
+  insert.run(at, "freebasic");
+  await call(basic, route, { enabled: true }, 403);
+  await call(admin, route, { enabled: true });
+  advance(day);
+  await call(admin, route, { enabled: true });
+  assert.equal((await call(admin, "admin/payments")).totals.members, 1);
+  const state = await call(basic, "membership");
+  assert.equal(state.current.fullFree, true);
+  assert.equal(state.current.accepting, false);
+  assert.equal(state.current.expires, null);
+  assert.deepEqual(state.plans, []);
+  assert(Object.values(state.current.features).every(Boolean));
+  const offer = { pack: 2, months: 1, amount: 14900 };
+  for (const path of ["quote", "order", "receipt"]) {
+    await call(basic, "membership/" + path, offer, 409);
+  }
+  const newcomer = await reg("freenewcomer");
+  assert.equal((await call(newcomer,"incoming")).membership.fullFree, true);
+  await call(admin, route, { enabled: false });
+  advance(1000);
+  await call(admin, route, { enabled: false });
+  const restored = (await call(buyer, "incoming")).membership;
+  assert.equal(restored.id, 2);
+  assert.equal(restored.expires, at + day + 10000);
+  assert.equal((await call(basic, "me")).membership.id, 1);
+  await call(newcomer, "scene", { route: "Lost luggage" }, 403);
+  await call(newcomer, "membership/order", offer);
+  advance(10000);
+  assert.equal((await call(buyer, "incoming")).membership.id, 1);
 });

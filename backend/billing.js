@@ -1,3 +1,4 @@
+import { razorpay } from "./razorpay.js";
 import { randomBytes, createHmac } from "node:crypto";
 import QRCode from "qrcode";
 import { z } from "zod";
@@ -52,6 +53,8 @@ export function billing({
   env,
   credit,
   verify,
+  request,
+  vault,
 }) {
   const merchantSchema = z.object({
     vpa: z
@@ -96,12 +99,13 @@ export function billing({
     };
   }
   const accepting = (m = merchant()) =>
-    m.ready && m.enabled && !serverPause && !paused();
+    !fullFree() && m.ready && m.enabled && !serverPause && !paused();
   const digest = (value) =>
     createHmac("sha256", env.APP_SECRET)
       .update("upi:" + value)
       .digest("hex");
   db.exec(`
+ CREATE TABLE IF NOT EXISTS free_access(id INTEGER PRIMARY KEY CHECK(id=1), started INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS merchant_setup(id INTEGER PRIMARY KEY CHECK(id=1),vpa TEXT NOT NULL,payee TEXT NOT NULL,mc TEXT NOT NULL,enabled INTEGER NOT NULL,version INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS packs(id INTEGER PRIMARY KEY,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS promos(code TEXT PRIMARY KEY,percent INTEGER,expires INTEGER,cap INTEGER,active INTEGER);
@@ -165,16 +169,53 @@ export function billing({
         );
     }
   });
-  function current(u) {
-    const sub = one(
-      "SELECT * FROM subscriptions WHERE uid=? AND expires>?",
-      u.id,
-      now(),
+  // Keep membership time independent of checkout, promo and session deadlines.
+  const freeSince = () =>
+    one("SELECT started FROM free_access WHERE id=1")?.started;
+  const fullFree = () => freeSince() != null;
+  const membershipNow = () => freeSince() ?? now();
+  const requireBilling = () =>
+    check(
+      !fullFree(),
+      "BenGo is free for everyone. No payment is needed.",
+      409,
     );
+  const rz = razorpay({
+    fullFree,
+    membershipNow,
+    db,
+    one,
+    run,
+    atomic,
+    now,
+    request,
+    vault,
+    verify,
+    audit,
+    plusMonths,
+  });
+  function current(u) {
+    if (fullFree())
+      return {
+        enabled: false,
+        fullFree: true,
+        accepting: false,
+        sandbox: false,
+        id: 0,
+        name: "Full access",
+        expires: null,
+        features: Object.fromEntries(
+          Object.keys(features.shape).map((key) => [key, true]),
+        ),
+      };
+    const sub =
+      rz.active(u.id) ||
+      one("SELECT * FROM subscriptions WHERE uid=? AND expires>?", u.id, now());
     const p = pack(sub?.pack ?? 1);
     return {
       enabled: true,
-      accepting: accepting(),
+      sandbox: rz.forUser(u.id),
+      accepting: rz.forUser(u.id) || accepting(),
       id: p.id,
       name: p.name,
       expires: sub?.expires ?? null,
@@ -303,18 +344,29 @@ export function billing({
       })
         .map(([k, v]) => k + "=" + encodeURIComponent(v))
         .join("&");
+    const qr = await QRCode.toDataURL(uri, {
+      width: 420,
+      margin: 4,
+      errorCorrectionLevel: "M",
+    });
+    requireBilling();
     return {
       ...result,
       uri,
-      qr: await QRCode.toDataURL(uri, {
-        width: 420,
-        margin: 4,
-        errorCorrectionLevel: "M",
-      }).then((x) => x.split(",")[1]),
+      qr: qr.split(",")[1],
     };
   }
   function learner(get, post) {
+    rz.learner(post);
     get("membership", async (u) => {
+      if (fullFree())
+        return {
+          current: current(u),
+          plans: [],
+          orders: [],
+          pending: null,
+          referrals: 0,
+        };
       expire();
       run(
         "INSERT OR IGNORE INTO invites(uid,code) VALUES(?,?)",
@@ -333,10 +385,11 @@ export function billing({
           "SELECT * FROM orders WHERE uid=? ORDER BY created DESC,rowid DESC LIMIT 20",
           u.id,
         ).map(publicOrder),
-        pending: await checkout(activeOrder(u.id)),
+        pending: rz.pending(u.id) ?? (await checkout(activeOrder(u.id))),
       };
     });
     post("membership/quote", (u, b) => {
+      requireBilling();
       expire();
       const details = quote(u, b).details;
       const begins = current(u).expires ?? now();
@@ -344,12 +397,24 @@ export function billing({
         ...details,
         begins,
         ends: plusMonths(begins, details.months),
-        accepting: accepting(),
+        sandbox: rz.forUser(u.id),
+        accepting: rz.forUser(u.id) || accepting(),
         configured: merchant().ready,
       };
     });
     post("membership/order", async (u, b) => {
+      requireBilling();
       expire();
+      check(
+        !!b.sandbox === rz.forUser(u.id),
+        "Checkout mode changed. Refresh and review again.",
+        409,
+      );
+      if (rz.forUser(u.id)) {
+        const { details } = quote(u, b);
+        check(details.amount === b.amount, "Review the updated price.", 409);
+        return rz.create(u, details);
+      }
       const row = atomic(() => {
         const setup = merchant();
         check(accepting(setup), "New payments are paused.", 409);
@@ -379,6 +444,7 @@ export function billing({
       return checkout(row);
     });
     post("membership/receipt", (u, b) => {
+      requireBilling();
       expire();
       return atomic(() => {
         const row = activeOrder(u.id);
@@ -409,6 +475,7 @@ export function billing({
     });
   }
   function admin(get, post) {
+    rz.admin(post);
     post("admin/payments/setup", (u, b) => {
       const m = merchantSchema.parse(b);
       check(
@@ -452,6 +519,36 @@ export function billing({
         return { ok: true };
       });
     });
+    post("admin/payments/free-access", (u, b) =>
+      atomic(() => {
+        const enabled = z.boolean().parse(b.enabled);
+        const started = freeSince();
+        if (enabled === (started != null)) return { ok: true };
+        const at = now();
+        if (enabled) {
+          run("INSERT INTO free_access VALUES(1,?)", at);
+          run("UPDATE rzp_tests SET status='expired' WHERE status='open'");
+        } else {
+          const duration = Math.max(0, at - started);
+          run(
+            "UPDATE subscriptions SET expires=expires+? WHERE expires>?",
+            duration,
+            started,
+          );
+          run(
+            "UPDATE rzp_tests SET validUntil=validUntil+? WHERE status='simulated' AND validUntil>?",
+            duration,
+            started,
+          );
+          run("DELETE FROM free_access WHERE id=1");
+        }
+        audit(u, enabled ? "free access started" : "free access ended", {
+          started: started ?? at,
+          at,
+        });
+        return { ok: true };
+      }),
+    );
     post("admin/payments/pause", (u, b) =>
       atomic(() => {
         const pause = z.boolean().parse(b.paused);
@@ -478,10 +575,12 @@ export function billing({
       );
       const setup = merchant();
       return {
+        razorpay: rz.settings() ?? null,
         setup,
         serverPause,
         paused: paused(),
-        enabled: true,
+        freeSince: freeSince() ?? null,
+        enabled: !fullFree(),
         accepting: accepting(),
         ready: setup.ready,
         vpa: setup.vpa,
@@ -492,7 +591,7 @@ export function billing({
         ),
         totals: one(
           "SELECT coalesce(sum(CASE WHEN status='paid' THEN json_extract(quote,'$.amount') ELSE 0 END),0) gross,count(*) FILTER(WHERE status='review') waiting,(SELECT count(*) FROM subscriptions WHERE expires>?) members FROM orders",
-          now(),
+          membershipNow(),
         ),
         more: rows.length > 25,
         orders: rows.slice(0, 25).map((r) => ({
@@ -585,8 +684,14 @@ export function billing({
             "Bank reference already used.",
             409,
           );
-          const sub = current({ id: row.uid });
-          end = plusMonths(sub.expires ?? now(), q.months);
+          // A receipt submitted before the switch can still be verified.
+          const anchor = membershipNow();
+          const sub = one(
+            "SELECT expires FROM subscriptions WHERE uid=? AND expires>?",
+            row.uid,
+            anchor,
+          );
+          end = plusMonths(sub?.expires ?? anchor, q.months);
           run(
             "INSERT OR REPLACE INTO subscriptions VALUES(?,?,?)",
             row.uid,
@@ -612,5 +717,5 @@ export function billing({
       }),
     );
   }
-  return { learner, admin, current, requireFeature, gateRoom };
+  return { learner, admin, current, requireFeature, gateRoom, mount: rz.mount };
 }

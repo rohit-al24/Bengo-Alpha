@@ -537,10 +537,6 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       final expired =
           expiry != null &&
           DateTime.now().millisecondsSinceEpoch + serverOffset >= expiry;
-      if (expired && activeFeature != null) {
-        go('Membership');
-        return;
-      }
       if (++pollTick % 4 == 0 || expired) {
         final pending = await api('incoming');
         if (stamp == revision && mounted) {
@@ -552,6 +548,9 @@ class Hub extends State<Home> with WidgetsBindingObserver {
                 data['membership']?['features']?['yuki'] !=
                     fresh['features']['yuki'];
             update(() => data['membership'] = fresh);
+            if (fullFree && (page == 'Membership' || page == 'Choose pack')) {
+              go('Today');
+            }
             final feature = activeFeature;
             if (feature != null && needsPack(feature)) return;
             if (changed && page != 'Membership' && page != 'Choose pack') {
@@ -614,7 +613,10 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     'Create' => roomFeature(rtype),
     _ => null,
   };
+  bool get fullFree => data['membership']?['fullFree'] == true;
+
   bool needsPack(String key) {
+    if (fullFree) return false;
     final membership = data['membership'];
     final expiry = membership?['expires'];
     if (membership != null &&
@@ -630,6 +632,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
   }
 
   void go(String p) {
+    if (fullFree && (p == 'Membership' || p == 'Choose pack')) p = 'Today';
     if ((p == 'Yuki' || p == 'Tutor') && needsPack('yuki')) return;
     update(() {
       page = p;
@@ -735,7 +738,10 @@ class Hub extends State<Home> with WidgetsBindingObserver {
       if (left > 0) await Future<void>.delayed(Duration(milliseconds: left));
       setup = false;
       final pickPack =
-          signingUp && data['membership'] != null && directCheckout;
+          signingUp &&
+          !fullFree &&
+          data['membership'] != null &&
+          directCheckout;
       go(pickPack ? 'Choose pack' : 'Today');
       celebrate('welcome');
       if (!pickPack) unawaited(firstGuide('Today', welcome: true));
@@ -798,7 +804,7 @@ class Hub extends State<Home> with WidgetsBindingObserver {
     gap(),
     profileBanner(),
     gap(),
-    if (data['membership'] != null) ...[
+    if (!fullFree && data['membership'] != null) ...[
       tile(
         'Membership',
         data['membership']['expires'] != null
